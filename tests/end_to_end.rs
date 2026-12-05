@@ -871,7 +871,8 @@ fn readme_text_that_a_reader_cannot_scan_is_a_wall_of_text_that_only_warns() {
         assert!(result.stdout.contains(message), "{message}");
     }
     // A paragraph of 79 words, prose that code splits, commas in parentheses,
-    // short items, a short cell and a badge are not reported.
+    // short items, a short cell and a badge are not reported. In the code, a
+    // license header and a docstring of fields are not either.
     assert_eq!(
         keys(&project),
         [
@@ -880,10 +881,17 @@ fn readme_text_that_a_reader_cannot_scan_is_a_wall_of_text_that_only_warns() {
             "wall-of-text README.md#story:stretch",
             "wall-of-text README.md#table:cell",
             "wall-of-text README.md#usage:paragraph",
+            "wall-of-text jobs.retry.Policy.give_up:comment",
+            "wall-of-text jobs.retry.backoff:comment",
         ]
     );
-    // The README concerns the project, not one package of it.
-    assert!(!run(&project, &["jobs"]).stdout.contains("wall-of-text"));
+    // The README concerns the project, not one package of it; its code is in the package.
+    let jobs = run(&project, &["jobs"]).stdout;
+    assert!(!jobs.contains("README.md"));
+    assert!(jobs.contains(
+        "a paragraph of 148 words in 5 sentences in `jobs.retry.backoff`: readers skip a wall of text"
+    ));
+    assert!(jobs.contains("src/jobs/retry.py:56:1"));
 }
 
 #[test]

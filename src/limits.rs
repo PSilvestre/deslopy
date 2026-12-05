@@ -71,6 +71,10 @@ pub(crate) enum Limit {
     /// The most sentences in a paragraph of the README (ASD-STE100: six;
     /// Google: about seven).
     ParagraphSentences,
+    /// The most words in a paragraph of a comment or a docstring. At 80, the
+    /// README's limit, 112 classes, functions and modules of the standard
+    /// library of Python 3.14 hold a longer one; at 120, 16.
+    CommentWords,
     /// The most words of paragraphs and long list items with nothing to scan
     /// between them: no heading, code, table, picture or short list item.
     StretchWords,
@@ -95,7 +99,7 @@ pub(crate) enum Limit {
 const ANY: RangeInclusive<usize> = 1..=usize::MAX;
 
 impl Limit {
-    const ALL: [Limit; 23] = [
+    const ALL: [Limit; 24] = [
         Limit::HeldInMind,
         Limit::Shown,
         Limit::DirectoryMembers,
@@ -112,6 +116,7 @@ impl Limit {
         Limit::HistoryMonths,
         Limit::ParagraphWords,
         Limit::ParagraphSentences,
+        Limit::CommentWords,
         Limit::StretchWords,
         Limit::ShortItemWords,
         Limit::ItemSentences,
@@ -140,6 +145,7 @@ impl Limit {
             Limit::HistoryMonths => ("history.months", 12, ANY),
             Limit::ParagraphWords => ("wall-of-text.paragraph-words", 80, ANY),
             Limit::ParagraphSentences => ("wall-of-text.paragraph-sentences", 6, ANY),
+            Limit::CommentWords => ("wall-of-text.comment-words", 120, ANY),
             Limit::StretchWords => ("wall-of-text.stretch-words", 200, ANY),
             Limit::ShortItemWords => ("wall-of-text.short-item-words", 25, ANY),
             Limit::ItemSentences => ("wall-of-text.item-sentences", 3, ANY),
