@@ -71,6 +71,11 @@ fn reported(smell: Smell) -> (Lint, &'static str, &'static str) {
             "the calls that set it are at",
             "give each value its own function, or remove the branch that no call takes",
         ),
+        Smell::PassThrough => (
+            Lint::PassThroughParameter,
+            "it is handed on at",
+            "let the function that uses it get it another way: from an object that it already has, or from one context object that the chain hands on in place of many values",
+        ),
         Smell::TemporalInterface => (
             Lint::TemporalInterface,
             "also at",

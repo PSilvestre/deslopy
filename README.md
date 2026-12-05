@@ -141,6 +141,7 @@ Coding agents, in `AGENTS.md`:
 | `lone-interface` | An abstract class or a `Protocol` that one class of the project implements. | warn |
 | `temporal-interface` | A class whose callers must call its methods in an order. | error |
 | `literal-flag` | A boolean parameter that each call writes as a literal. | error |
+| `pass-through-parameter` | A parameter that 3 functions in a row hand on, and none of them uses. | warn |
 | `wide-class` | An `__init__` that sets more than 15 attributes. | error |
 | `repeated-switch` | The same switch over kinds, in two functions or more. | warn |
 | `copied-override` | Sibling overrides that repeat three statements or more. | warn |

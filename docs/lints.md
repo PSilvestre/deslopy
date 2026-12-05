@@ -27,6 +27,7 @@ wall-of-text.paragraph-words = 100
 | `repeated-switch.classes` | 3 | The fewest classes that a switch on types tests. |
 | `repeated-switch.values` | 2 | The fewest enum members or strings that a switch tests. |
 | `parallel-hierarchy.pairs` | 3 | The fewest kinds that two hierarchies share, to be parallel. |
+| `pass-through-parameter.functions` | 3 | The fewest functions in a row that hand a parameter on without a use. |
 | `history.months` | 12 | How far back, from the last commit, the history counts changes. |
 | `wall-of-text.paragraph-words` | 80 | The most words in a paragraph. |
 | `wall-of-text.paragraph-sentences` | 6 | The most sentences in a paragraph. |
@@ -199,6 +200,29 @@ or leaves at its default:
 It reads the same calls as `over-validation`, with the same exceptions. A flag that the function
 only keeps or hands on is not reported. Tests are not read, so a flag that only tests set shows
 as one that no call sets.
+
+## pass-through-parameter
+
+A parameter that functions hand on, one to the next, and none of them uses, until the last one.
+Each of them must know of a value that only the last one needs: Ousterhout's pass-through
+variable. It warns.
+
+```text
+warning[pass-through-parameter]: `jobs.report.report` takes `width` only to hand it on: 3 functions in a row pass it without a use, to `jobs.report.render`
+  --> src/jobs/report.py:13:1
+  = note: it is handed on at src/jobs/report.py:6:1, src/jobs/report.py:10:1, src/jobs/report.py:14:1
+  = note: the path: `jobs.report.report` → `jobs.report.page` → `jobs.report.section` → `jobs.report.render`
+```
+
+- A function hands a parameter on when its one use is an argument of one call of the project.
+  A function that hands it to two calls or more works with it.
+- A function's first parameter, after `self` or `cls`, is what it works on. To hand it to a helper
+  is no pass-through.
+- A forwarder adds nothing: a chain goes through it, and does not count it.
+- A chain ends at a constructor, which hands values to the parts it makes. It ends at a function
+  whose signature the chain does not choose, too: one that code hands around, or one that a
+  method of the same name can stand in for.
+- It reads the same calls as `over-validation`: those that ty resolves, outside tests.
 
 ## wide-class
 

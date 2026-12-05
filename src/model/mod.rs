@@ -190,6 +190,8 @@ pub(crate) enum Smell {
     TemporalInterface,
     /// A parameter that a function branches on, which each call writes as a literal.
     LiteralFlag,
+    /// A parameter that functions in a row hand on, and none of them uses.
+    PassThrough,
     /// A class whose `__init__` sets up more attributes than a reader can follow.
     WideClass,
     /// Subclasses of one class told apart with `isinstance` in several functions.

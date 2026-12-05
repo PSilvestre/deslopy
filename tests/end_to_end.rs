@@ -152,7 +152,7 @@ fn sarif_output_describes_every_lint() {
     assert_eq!(value["version"], "2.1.0");
     let driver = &value["runs"][0]["tool"]["driver"];
     assert_eq!(driver["name"], TOOL);
-    assert_eq!(driver["rules"].as_array().unwrap().len(), 17);
+    assert_eq!(driver["rules"].as_array().unwrap().len(), 18);
     assert_eq!(value["runs"][0]["results"], serde_json::json!([]));
 }
 
@@ -658,6 +658,23 @@ fn a_class_whose_methods_fail_until_another_runs_is_a_temporal_interface() {
             "temporal-interface jobs.session.Session.open"
         ]
     );
+}
+
+#[test]
+fn a_parameter_that_three_functions_hand_on_unused_is_a_pass_through() {
+    let project = project("smells", Some("pass_through"), "pass-through");
+    let result = run(&project, &[]);
+    assert!(result.stdout.contains(
+        "warning[pass-through-parameter]: `jobs.report.report` takes `width` only to hand it on: 3 functions in a row pass it without a use, to `jobs.report.render`"
+    ));
+    assert!(result.stdout.contains(
+        "the path: `jobs.report.report` → `jobs.report.page` → `jobs.report.section` → `jobs.report.render`"
+    ));
+    // A forwarder adds no link, a function that hands it to two calls works with it, and
+    // what a function works on, its first parameter, is no pass-through.
+    let found: Vec<String> =
+        keys(&project).into_iter().filter(|key| key.starts_with("pass-through")).collect();
+    assert_eq!(found, ["pass-through-parameter jobs.report.report(width)"]);
 }
 
 #[test]
