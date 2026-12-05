@@ -1,0 +1,1021 @@
+//! End-to-end tests of `deslopy` on small Python projects. A fixture family is
+//! a base project in `tests/fixtures/<family>` and its variants in
+//! `tests/variants/<family>/<variant>`, each holding only the files it
+//! changes: restructurings that must report the same keys, and a fix.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const TOOL: &str = "deslopy";
+const PROGRAM: &str = env!("CARGO_BIN_EXE_deslopy");
+
+/// A copy of `fixture`, with `variant`'s files over it, to run `test` in.
+fn project(fixture: &str, variant: Option<&str>, test: &str) -> PathBuf {
+    let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+    if copy.exists() {
+        std::fs::remove_dir_all(&copy).unwrap();
+    }
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    copy_directory(&tests.join("fixtures").join(fixture), &copy);
+    if let Some(variant) = variant {
+        copy_directory(&tests.join("variants").join(fixture).join(variant), &copy);
+    }
+    copy
+}
+
+fn copy_directory(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let target = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_directory(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).unwrap();
+        }
+    }
+}
+
+struct Run {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+/// `program` in `directory`, with the project's own environment and repository, whatever the
+/// caller's are.
+fn command(program: &str, directory: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.current_dir(directory);
+    for variable in ["VIRTUAL_ENV", "CONDA_PREFIX", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+        command.env_remove(variable);
+    }
+    command
+}
+
+fn run(directory: &Path, arguments: &[&str]) -> Run {
+    let Output { status, stdout, stderr } = command(PROGRAM, directory)
+        .args(arguments)
+        // Plain text, whatever colour the caller asks for (CI sets `CARGO_TERM_COLOR`).
+        .env("CARGO_TERM_COLOR", "never")
+        .output()
+        .unwrap();
+    let run = Run {
+        code: status.code(),
+        stdout: String::from_utf8(stdout).unwrap(),
+        stderr: String::from_utf8(stderr).unwrap(),
+    };
+    eprintln!("$ {TOOL} {}\n{}{}", arguments.join(" "), run.stdout, run.stderr);
+    run
+}
+
+/// Each `<lint> <key>` that `deslopy` reports in `project`, sorted.
+fn keys(project: &Path) -> Vec<String> {
+    let allow = project.with_extension("keys");
+    let update = run(project, &["--update-allow", allow.to_str().unwrap()]);
+    assert_eq!(update.code, Some(0));
+    let mut keys: Vec<String> = std::fs::read_to_string(&allow)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// The keys of `family`'s base, or of one of its variants.
+fn variant_keys(family: &str, variant: Option<&str>) -> Vec<String> {
+    let test = format!("{family}-{}", variant.unwrap_or("base"));
+    keys(&project(family, variant, &test))
+}
+
+#[test]
+fn a_clean_project_exits_zero_from_any_directory_in_it() {
+    let project = project("clean", None, "clean");
+    for directory in [project.clone(), project.join("src/net/socket")] {
+        let result = run(&directory, &[]);
+        assert_eq!(result.code, Some(0));
+        assert!(result.stdout.contains(&format!("{TOOL}: ok")));
+    }
+}
+
+#[test]
+fn outside_a_python_project_it_reports_an_error() {
+    // Outside this repository, whose `pyproject.toml` is the package's.
+    let directory = std::env::temp_dir().join(format!("{TOOL}-no-project"));
+    std::fs::create_dir_all(&directory).unwrap();
+    let result = run(&directory, &[]);
+    assert_eq!(result.code, Some(2));
+    assert!(result.stderr.contains("no pyproject.toml here or above"));
+}
+
+#[test]
+fn version_flag_prints_version() {
+    let project = project("clean", None, "version");
+    for flag in ["--version", "-V", "version"] {
+        let result = run(&project, &[flag]);
+        assert_eq!(result.code, Some(0), "{flag}");
+        assert_eq!(result.stdout.trim(), format!("{TOOL} {}", env!("CARGO_PKG_VERSION")));
+        assert!(result.stderr.is_empty(), "{flag}");
+    }
+}
+
+#[test]
+fn json_output_reports_diagnostics() {
+    let result = run(&project("clean", None, "json-clean"), &["--json"]);
+    assert_eq!(result.code, Some(0));
+    let value: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["count"], 0);
+    assert_eq!(value["fixed_allowed"], 0);
+    assert_eq!(value["diagnostics"], serde_json::json!([]));
+
+    let result = run(&project("field_leak", None, "json-field-leak"), &["--json"]);
+    assert_eq!(result.code, Some(1));
+    let value: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["count"], 2);
+    let diagnostics = value["diagnostics"].as_array().unwrap();
+    assert!(
+        diagnostics
+            .iter()
+            .all(|d| d["lint"] == "field-leak" && d["file"].is_string() && d["line"].is_number())
+    );
+}
+
+#[test]
+fn sarif_output_describes_every_lint() {
+    let result = run(&project("clean", None, "sarif-clean"), &["--sarif"]);
+    assert_eq!(result.code, Some(0));
+    let value: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(value["version"], "2.1.0");
+    let driver = &value["runs"][0]["tool"]["driver"];
+    assert_eq!(driver["name"], TOOL);
+    assert_eq!(driver["rules"].as_array().unwrap().len(), 17);
+    assert_eq!(value["runs"][0]["results"], serde_json::json!([]));
+}
+
+#[test]
+fn sarif_output_locates_each_step_of_a_circle() {
+    let result = run(&project("module_cycle", None, "sarif-module-cycle"), &["--sarif"]);
+    assert_eq!(result.code, Some(1));
+    let value: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    let results = value["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["ruleId"], "module-cycle");
+    assert_eq!(results[0]["level"], "error");
+    assert_eq!(results[0]["partialFingerprints"]["deslopy/v1"], "net.kinds,net.socket");
+    assert_eq!(
+        results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+        "src/net/kinds.py"
+    );
+    assert_eq!(results[0]["relatedLocations"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_leaked_attribute_leaks_however_it_is_reached_and_not_once_the_class_does_the_work() {
+    let run_queue = run(&project("field_leak", None, "field_leak"), &[]);
+    assert_eq!(run_queue.code, Some(1));
+    assert!(run_queue.stdout.contains(
+        "error[field-leak]: `RunQueue.items` is known outside `RunQueue`: 5 places in 2 modules"
+    ));
+    // `backlog` and `drained` only read `head`, a number; the test writes `limit`, and is no one.
+    assert!(run_queue.stdout.contains(
+        "    runqueue.queue.ring.RunQueue\n\
+         \x20     items ◀━┳━ 3  runqueue.sched.policy\n\
+         \x20             ┗━ 2  runqueue.sched.report\n\
+         \x20     also known outside: head\n\
+         \x20     kept: limit\n"
+    ));
+    let leaked = [
+        "field-leak runqueue.queue.ring.RunQueue.head",
+        "field-leak runqueue.queue.ring.RunQueue.items",
+    ];
+    assert_eq!(variant_keys("field_leak", None), leaked);
+    // Methods that hand the attributes out or set them hide nothing.
+    assert_eq!(variant_keys("field_leak", Some("getters")), leaked);
+    assert_eq!(
+        variant_keys("field_leak", Some("properties")),
+        [
+            "field-leak runqueue.queue.ring.RunQueue._head",
+            "field-leak runqueue.queue.ring.RunQueue._items"
+        ]
+    );
+    // Reading an enum member, a frozen dataclass, a function, a `NewType` or an alias of a
+    // literal, or a tuple or a frozenset of them, is no leak. A class of the same name elsewhere
+    // and a receiver that ty knows only in part do not change that. Neither is calling a method
+    // that the class body binds to a function, or a function that `functools.cache` makes.
+    assert_eq!(variant_keys("field_leak", Some("values")), leaked);
+    // A subclass that assigns an attribute again has no attribute of its own.
+    let subclassed = run(&project("field_leak", Some("subclassed"), "subclassed"), &[]);
+    assert!(subclassed.stdout.contains("`RunQueue.items` is known outside `RunQueue`: 6 places"));
+    // The work moved into the class and a subclass; reading a number is no leak.
+    assert_eq!(variant_keys("field_leak", Some("real")), Vec::<String>::new());
+}
+
+#[test]
+fn a_class_guards_only_the_attributes_that_a_method_of_its_own_uses() {
+    // A context object hands out what it holds, and a frozen record's property derives a view:
+    // neither guards those attributes. Two methods that reach in the same way are two places.
+    let result = run(&project("review", None, "review-leaks"), &["lib", "--full"]);
+    assert!(
+        result.stdout.contains("`Shared.pool` is known outside `Shared`: 2 places in 1 module")
+    );
+    assert!(!result.stdout.contains("`Context.pool`"));
+    assert!(!result.stdout.contains("`Launched.sends`"));
+}
+
+#[test]
+fn a_scoped_run_reports_what_the_scope_holds() {
+    let project = project("review", None, "review-scope");
+    // The root's circle, and the class of another package that `app` reaches into, are not `app`'s.
+    let app = run(&project, &["app", "--full"]);
+    assert!(!app.stdout.contains("module-cycle") && !app.stdout.contains("`Context."));
+    let all = run(&project, &["--full"]);
+    assert!(
+        all.stdout.contains("error[module-cycle]: 2 modules in `.` use each other in a circle")
+    );
+    // An implementation outside the scope is code that the run is not about.
+    let lib = run(&project, &["lib", "--full"]);
+    assert!(!lib.stdout.contains("`lib.interfaces.stats._Config`"));
+    assert!(
+        all.stdout
+            .contains("`lib.interfaces.stats._Config` is an interface with one implementation")
+    );
+    // A protocol that the higher layer implements is a seam: `lib` cannot import `app.link`.
+    assert!(!all.stdout.contains("`lib.interfaces.channel.Channel`"));
+    assert!(
+        lib.stdout
+            .contains("`lib.interfaces.hooks.Subscriber` is an interface with one implementation")
+    );
+}
+
+#[test]
+fn a_switch_covers_its_kinds_in_places_apart_on_one_subject() {
+    let result = run(&project("review", None, "review-switch"), &["lib", "--full"]);
+    // `cost` tests another attribute's "F" and "B": other kinds.
+    assert!(result.stdout.contains("2 functions switch on the strings \"B\", \"F\""));
+    // `timing` tests a local variable that holds a `Bar.kind`: it shares three strings with
+    // `style`, and two with `run`, which tests `Transfer.kind`. The two attributes stay apart.
+    assert!(
+        result.stdout.contains("2 functions switch on the strings \"compute\", \"recv\", \"send\"")
+    );
+    assert!(!result.stdout.contains("\"send\", \"start\""));
+    // Tests of one or two of six events are filters; the methods of `Span` are one place.
+    assert!(!result.stdout.contains("`lib.switches.events.Event`"));
+    assert!(!result.stdout.contains("`lib.switches.kinds.SpanKind`"));
+}
+
+#[test]
+fn a_phase_and_the_hooks_of_a_base_make_no_order() {
+    let result = run(&project("review", None, "review-order"), &["lib", "--full"]);
+    // `leave` sets `_visitor` back: `lock` fails while someone is inside, not before `enter`.
+    assert!(!result.stdout.contains("`lib.methods.door.Door`"));
+    // The publisher of `Subscriber` calls the hooks of `Timer` in its own order.
+    assert!(!result.stdout.contains("`lib.interfaces.hooks.Timer` makes"));
+}
+
+#[test]
+fn a_cached_function_is_no_state_and_a_trivial_step_no_copy() {
+    let result = run(&project("review", None, "review-methods"), &["lib", "--full"]);
+    // Twelve of the seventeen attributes of `Search` are caches of functions.
+    assert!(!result.stdout.contains("`lib.methods.memo.Search.__init__`"));
+    // `Left` and `Right` share an import, the call of the method they override, and one line.
+    assert!(!result.stdout.contains("`lib.methods.override.Base`"));
+}
+
+#[test]
+fn a_pair_that_a_factory_bridges_is_no_parallel_hierarchy() {
+    // Each mechanism of `app.runtime` builds itself from its configuration of `lib.interfaces.plan`.
+    let result = run(&project("review", None, "review-pairs"), &["--full"]);
+    assert!(!result.stdout.contains("parallel-hierarchy"));
+}
+
+#[test]
+fn a_class_outside_the_project_that_it_counts_immutable_does_not_leak() {
+    let project = project("review", None, "review-immutable");
+    let leak = "`Worker.jobs` is known outside `Worker`";
+    assert!(run(&project, &["lib", "--full"]).stdout.contains(leak));
+    // A queue is a handle that its users act through.
+    let pyproject = project.join("pyproject.toml");
+    let text = std::fs::read_to_string(&pyproject).unwrap();
+    std::fs::write(&pyproject, text + "[tool.deslopy]\nimmutable = [\"queue.Queue\"]\n").unwrap();
+    assert!(!run(&project, &["lib", "--full"]).stdout.contains(leak));
+}
+
+#[test]
+fn a_module_cycle_stays_one_through_a_re_export_or_an_annotation_until_code_moves() {
+    let net = run(&project("module_cycle", None, "module_cycle"), &[]);
+    assert_eq!(net.code, Some(1));
+    assert!(
+        net.stdout.contains("error[module-cycle]: 2 modules in `net` use each other in a circle")
+    );
+    assert!(!net.stdout.contains("error[tangle]"));
+    // Things in a chain: moving `BACKLOG_MOST` to its one user breaks it.
+    assert!(net.stdout.contains(
+        "    ┌─▶ kinds\n\
+         \x20   │     ┃ kinds.py:6   Stream.__init__ uses BACKLOG_MOST\n\
+         \x20   │     ▼\n\
+         \x20   │   socket\n\
+         \x20   │     │ socket.py:6  listen uses Stream\n\
+         \x20   └─────┘\n"
+    ));
+    let cycle = ["module-cycle net.kinds,net.socket"];
+    for variant in ["reexported", "type_checking"] {
+        assert_eq!(variant_keys("module_cycle", Some(variant)), cycle, "{variant}");
+    }
+    assert_eq!(variant_keys("module_cycle", Some("moved")), Vec::<String>::new());
+}
+
+#[test]
+fn a_tangle_stays_one_however_it_is_laid_out_until_it_is_untied() {
+    let boot = run(&project("tangle", None, "tangle"), &[]);
+    assert!(
+        boot.stdout
+            .contains("error[tangle]: 2 things know each other in a circle, across 2 modules")
+    );
+    assert!(boot.stdout.contains(
+        "    ┌─▶ boot.kernel.tasks.Tasks\n\
+         \x20   │     ┃ tasks.py:8    Tasks.spawn uses Timers, Timers.arm\n\
+         \x20   │     ▼\n\
+         \x20   │   boot.kernel.timers.Timers\n\
+         \x20   │     │ timers.py:16  Timers.fire uses Tasks, Tasks.wake\n\
+         \x20   └─────┘\n"
+    ));
+    let cycle = "module-cycle boot.kernel.tasks,boot.kernel.timers";
+    let tasks_and_timers = "tangle boot.kernel.tasks.Tasks,boot.kernel.timers.Timers";
+    assert_eq!(variant_keys("tangle", None), [cycle, tasks_and_timers]);
+    // Lifting `Tasks` into the package puts the modules in order, and leaves the tangle.
+    assert_eq!(
+        variant_keys("tangle", Some("lifted")),
+        ["tangle boot.kernel.Tasks,boot.kernel.timers.Timers"]
+    );
+    // `tick` unties `Timers` from `Tasks`. A lambda that forwards to it ties nothing, as a `def`
+    // would not, and neither do the names that a class body binds to a function.
+    assert_eq!(variant_keys("tangle", Some("untied")), Vec::<String>::new());
+
+    let ring = project("tangle", Some("ring"), "tangle-ring");
+    let result = run(&ring, &[]);
+    assert!(
+        result
+            .stdout
+            .contains("error[tangle]: 8 things know each other in a circle, all in `boot.ring`")
+    );
+    let ring_key = "tangle boot.ring.A,boot.ring.B,boot.ring.C,boot.ring.D,\
+                    boot.ring.E,boot.ring.F,boot.ring.G,boot.ring.H";
+    assert_eq!(keys(&ring), [cycle, tasks_and_timers, ring_key]);
+}
+
+#[test]
+fn a_shallow_module_stays_shallow_however_it_is_dressed_until_it_does_more_with_less() {
+    let store = run(&project("shallow", None, "shallow"), &[]);
+    assert!(store.stdout.contains(
+        "error[shallow-module]: `inventory.store` is shallow: it shows 8 of its 13 functions"
+    ));
+    assert!(store.stdout.contains(
+        "= note: `Store` shows 8 functions: Store.contains, Store.get, Store.insert, \
+         Store.is_full, Store.largest, +3 more"
+    ));
+    assert!(store.stdout.contains(
+        "                5\n\
+         \x20   shows  █████│███ 8\n\
+         \x20   hides  █████│ 5\n\
+         \x20   Store  █████│███ 8\n"
+    ));
+    // Forwarders hide nothing, and functions that use the store are still its own.
+    for variant in ["padded", "free_functions"] {
+        assert_eq!(
+            variant_keys("shallow", Some(variant)),
+            ["shallow-module inventory.store"],
+            "{variant}"
+        );
+    }
+    let free = run(&project("shallow", Some("free_functions"), "shallow-free"), &[]);
+    assert!(free.stdout.contains(
+        "= note: `Store` shows 8 functions: Store.get, Store.insert, contains, is_full, \
+         largest, +3 more"
+    ));
+    assert_eq!(variant_keys("shallow", Some("deep")), Vec::<String>::new());
+}
+
+#[test]
+fn small_classes_that_each_show_a_few_functions_are_not_shallow_however_many_they_show_in_all() {
+    let stats = run(&project("small_types", None, "small_types"), &[]);
+    assert!(stats.stdout.contains(&format!("{TOOL}: ok")));
+    assert_eq!(stats.code, Some(0));
+}
+
+#[test]
+fn a_long_file_and_a_wide_directory_are_reported_until_they_are_split() {
+    let project = project("clean", None, "layout");
+    let kinds = project.join("src/net/kinds.py");
+    let original = std::fs::read_to_string(&kinds).unwrap();
+    let padded = original.clone() + &"\n".repeat(2_000 - original.lines().count());
+    std::fs::write(&kinds, &padded).unwrap();
+    let socket = project.join("src/net/socket");
+    let parts = |count: usize| {
+        for n in 1..=count {
+            std::fs::write(socket.join(format!("part{n}.py")), format!("PART = {n}\n")).unwrap();
+        }
+    };
+    // 2,000 lines, and 15 files: at the most, not past it.
+    parts(13);
+    assert_eq!(keys(&project), Vec::<String>::new());
+
+    parts(14);
+    std::fs::write(&kinds, padded + "LATE = 1\n").unwrap();
+    let result = run(&project, &[]);
+    assert_eq!(result.code, Some(1));
+    assert!(result.stdout.contains(
+        "error[wide-directory]: `src/net/socket/` is wide: it holds 16 files and directories, \
+         more than 15\n\
+         \x20 --> src/net/socket/__init__.py:1:1\n\
+         \x20 = note: 16 files: __init__.py, datagram.py, part1.py, part10.py, part11.py, \
+         +11 more\n"
+    ));
+    assert!(result.stdout.contains(
+        "error[long-file]: `src/net/kinds.py` is long: it has 2001 lines, more than 2000\n\
+         \x20 --> src/net/kinds.py:1:1\n"
+    ));
+    assert_eq!(keys(&project), ["long-file src/net/kinds.py", "wide-directory src/net/socket/"]);
+
+    // A directory that is no package is at its first file.
+    let tools = project.join("tools");
+    std::fs::create_dir(&tools).unwrap();
+    for n in 1..=16 {
+        std::fs::write(tools.join(format!("tool{n:02}.py")), "TOOL = 1\n").unwrap();
+    }
+    let result = run(&project, &[]);
+    assert!(result.stdout.contains(
+        "`tools/` is wide: it holds 16 files and directories, more than 15\n\
+         \x20 --> tools/tool01.py:1:1\n"
+    ));
+}
+
+#[test]
+fn the_allow_file_suppresses_only_existing_entries_and_notes_what_is_fixed() {
+    let project = project("field_leak", None, "allow");
+    let allow = project.with_extension("allow");
+    let allow = allow.to_str().unwrap();
+    assert_eq!(run(&project, &["--update-allow", allow]).code, Some(0));
+    let allowed = run(&project, &["--allow", allow]);
+    assert_eq!(allowed.code, Some(0));
+    assert!(allowed.stdout.contains(&format!("{TOOL}: ok")));
+
+    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/variants/field_leak/real");
+    copy_directory(&real, &project);
+    let fixed = run(&project, &["--allow", allow]);
+    assert_eq!(fixed.code, Some(0));
+    assert!(fixed.stdout.contains("2 allowed entries"));
+    // Each entry that is fixed is named.
+    assert!(fixed.stdout.contains("\n  - field-leak runqueue.queue.ring.RunQueue.head\n"));
+
+    let ring =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/variants/tangle/ring/src/boot/ring.py");
+    std::fs::copy(ring, project.join("src/runqueue/ring.py")).unwrap();
+    let new = run(&project, &["--allow", allow]);
+    assert_eq!(new.code, Some(1));
+    assert!(new.stdout.contains("error[tangle]: 8 things"));
+    assert!(!new.stdout.contains("error[field-leak]"));
+}
+
+#[test]
+fn the_fixed_entries_are_named_and_an_update_keeps_the_comments() {
+    let project = project("field_leak", None, "allow-update");
+    let allow = project.with_extension("allow");
+    let allow = allow.to_str().unwrap();
+    run(&project, &["--update-allow", allow]);
+    let text = std::fs::read_to_string(allow).unwrap();
+    std::fs::write(allow, format!("# keep: the queue's tests read it\n{text}")).unwrap();
+    let variants = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/variants");
+    copy_directory(&variants.join("field_leak/real"), &project);
+    let ring = variants.join("tangle/ring/src/boot/ring.py");
+    std::fs::copy(ring, project.join("src/runqueue/ring.py")).unwrap();
+    let head = "field-leak runqueue.queue.ring.RunQueue.head";
+    let json = run(&project, &["--allow", allow, "--json"]);
+    let value: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    assert!(value["fixed_entries"].as_array().unwrap().contains(&head.into()));
+    let update = run(&project, &["--update-allow", allow]);
+    assert!(update.stderr.contains("2 removed, 1 added"));
+    assert!(update.stderr.contains(&format!("\n  - {head}\n")));
+    assert!(update.stderr.contains("\n  + tangle runqueue.ring.A,"));
+    let text = std::fs::read_to_string(allow).unwrap();
+    assert!(text.starts_with("# keep: the queue's tests read it\n"));
+    assert!(!text.contains(head));
+}
+
+#[test]
+fn a_package_or_module_given_limits_the_report_to_what_concerns_it() {
+    let project = project("tangle", Some("ring"), "scope");
+    let ring = run(&project, &["boot.ring"]);
+    assert_eq!(ring.code, Some(1));
+    assert!(ring.stdout.contains("error[tangle]: 8 things"));
+    assert!(!ring.stdout.contains("boot.kernel"));
+    let missing = run(&project, &["boot.nowhere"]);
+    assert_eq!(missing.code, Some(2));
+    assert!(missing.stderr.contains("boot.nowhere: no such package or module"));
+}
+
+#[test]
+fn code_kept_for_old_callers_is_a_compat_shim() {
+    assert_eq!(variant_keys("smells", None), Vec::<String>::new());
+    assert_eq!(
+        variant_keys("smells", Some("compat_shim")),
+        ["compat-shim jobs.old.open_pool", "compat-shim jobs.old.read_jobs"]
+    );
+}
+
+#[test]
+fn a_parameter_that_lets_in_none_that_no_call_passes_is_over_validation() {
+    // A function handed around, one that a method of the same name or a protocol's stands in for,
+    // and one that its package's `__init__` exports keep their parameters: who calls them is
+    // unknown. A call may pass None through an alias of its type, through the names that a class
+    // body binds to the function, or through `super()`.
+    assert_eq!(
+        variant_keys("smells", Some("over_validation")),
+        [
+            "lone-interface jobs.sink.Sink",
+            "over-validation jobs.store.Pool.__init__(name)",
+            "over-validation jobs.store.load(limit)"
+        ]
+    );
+    let result = run(&project("smells", Some("over_validation"), "over-validation"), &[]);
+    assert!(result.stdout.contains("its calls are at src/jobs/runner.py:9:1"));
+}
+
+#[test]
+fn a_comment_with_a_label_history_or_the_words_of_its_line_is_noise() {
+    // A label that a source defines, and a paper's section, point to something a reader finds.
+    assert_eq!(
+        variant_keys("smells", Some("comment_noise")),
+        [
+            "comment-noise jobs.notes: (Ana, 2026-11-13",
+            "comment-noise jobs.notes: load jobs",
+            "comment-noise jobs.notes: we decided",
+            "comment-noise jobs.notes: §7",
+        ]
+    );
+    let result = run(&project("smells", Some("comment_noise"), "comment-noise"), &[]);
+    assert!(result.stdout.contains("│ # Load the jobs\n    │ jobs = load(path)"));
+}
+
+#[test]
+fn an_interface_with_one_implementation_only_warns() {
+    // An interface can be an extension point that nothing uses yet, so it does not fail the check.
+    let project = project("smells", Some("lone_interface"), "lone-interface");
+    let warned = run(&project, &[]);
+    assert_eq!(warned.code, Some(0));
+    assert!(warned.stdout.contains(
+        "warning[lone-interface]: `jobs.backend.Backend` is an interface with one implementation: `jobs.backend.LocalBackend`"
+    ));
+    // ty finds the classes of a protocol's shape: `Loud.send` takes another parameter.
+    assert!(warned.stdout.contains(
+        "warning[lone-interface]: `jobs.channels.Channel` is an interface with one implementation: `jobs.channels.PipeChannel`"
+    ));
+    assert!(!warned.stdout.contains("Sink") && !warned.stdout.contains("Labelled"));
+    assert!(warned.stdout.contains(&format!("{TOOL}: ok, 2 warnings")));
+    // A warning that one accepts goes in the allow file, as an error does.
+    assert_eq!(
+        keys(&project),
+        ["lone-interface jobs.backend.Backend", "lone-interface jobs.channels.Channel"]
+    );
+}
+
+#[test]
+fn the_project_file_sets_how_much_a_lint_counts() {
+    let project = project("smells", Some("lone_interface"), "levels");
+    let level = |level: &str| {
+        let pyproject = "[project]\nname = \"jobs\"\nversion = \"0.1.0\"\n\n[tool.deslopy.lints]\n";
+        let text = format!("{pyproject}lone-interface = \"{level}\"\n");
+        std::fs::write(project.join("pyproject.toml"), text).unwrap();
+        run(&project, &[])
+    };
+    let error = level("error");
+    assert_eq!(error.code, Some(1));
+    assert!(error.stdout.contains("error[lone-interface]"));
+    let off = level("off");
+    assert_eq!(off.code, Some(0));
+    assert!(!off.stdout.contains("lone-interface"));
+    let unknown = level("loud");
+    assert_eq!(unknown.code, Some(2));
+    assert!(
+        unknown
+            .stderr
+            .contains("`tool.deslopy.lints.lone-interface`: \"error\", \"warn\" or \"off\"")
+    );
+}
+
+#[test]
+fn a_guard_of_an_import_that_the_project_requires_is_over_validation() {
+    // Of its environment, a distribution whose module has another name.
+    let project = project("smells", Some("import_guard"), "import-guard");
+    let site_packages = project.join(".venv/lib/python3.12/site-packages");
+    let distribution = site_packages.join("py_yaml-6.0.dist-info");
+    std::fs::create_dir_all(&distribution).unwrap();
+    std::fs::write(project.join(".venv/pyvenv.cfg"), "home = /usr/bin\nversion = 3.12.0\n")
+        .unwrap();
+    std::fs::write(distribution.join("METADATA"), "Metadata-Version: 2.1\nName: Py_Yaml\n")
+        .unwrap();
+    std::fs::write(distribution.join("RECORD"), "yaml/__init__.py,,\n").unwrap();
+    let result = run(&project, &[]);
+    assert!(result.stdout.contains(
+        "`jobs.formats` guards the import of `yaml` against `ImportError`, but the project always has it: `Py_Yaml>=6` is in `[project] dependencies`"
+    ));
+    // The two guards of `yaml` are one finding.
+    assert_eq!(result.stdout.matches("guards the import of `yaml`").count(), 1);
+    // An extra, a requirement with a marker, a guard that holds one of them, and a module of the
+    // project, which imports an extra, may be absent.
+    assert_eq!(
+        keys(&project),
+        ["over-validation jobs.formats import attrs", "over-validation jobs.formats import yaml"]
+    );
+}
+
+#[test]
+fn a_class_whose_methods_fail_until_another_runs_is_a_temporal_interface() {
+    let project = project("smells", Some("temporal_interface"), "temporal-interface");
+    let result = run(&project, &[]);
+    assert!(result.stdout.contains(
+        "error[temporal-interface]: `jobs.session.Session` makes its callers call `open` first: `send`, `close` fail until it sets `_socket`"
+    ));
+    assert!(
+        result.stdout.contains(
+            "│ if self._socket is None:\n    │     raise RuntimeError(\"call open first\")"
+        )
+    );
+    // A method can also fail once the attribute is set.
+    assert!(result.stdout.contains(
+        "`jobs.session.Plan` makes its callers call `add` before `freeze`: it fails once `freeze` sets `_frozen`"
+    ));
+    // A method that returns while it is None needs no order. A method that `__init__` calls, one
+    // that a method calls itself, and `__enter__` set it in time. `rename` fails while a phase
+    // is set, and works again once `close` sets it back.
+    assert_eq!(
+        keys(&project),
+        [
+            "temporal-interface jobs.session.Plan.add",
+            "temporal-interface jobs.session.Session.open"
+        ]
+    );
+}
+
+#[test]
+fn a_function_that_branches_on_a_boolean_each_call_writes_is_a_literal_flag() {
+    let project = project("smells", Some("literal_flag"), "literal-flag");
+    let result = run(&project, &[]);
+    assert!(result.stdout.contains(
+        "error[literal-flag]: `jobs.flags.merge` branches on `skip_total`, but each of its calls writes it as a literal: 1 of 3 set it to True"
+    ));
+    assert!(result.stdout.contains("the calls that set it are at src/jobs/flags.py:38:1"));
+    // Two functions in one, a branch that no call takes, and a method called on an instance.
+    for answer in [
+        "`jobs.flags.render` branches on `compact`, but each of its calls writes it as a literal: 2 of 3",
+        "`jobs.flags.scan` branches on `strict`, but each of its calls writes it as a literal: 0 of 2 set it to False",
+        "`jobs.flags.Picker.pick` branches on `first`, but each of its calls writes it as a literal: 1 of 2",
+    ] {
+        assert!(result.stdout.contains(answer), "{answer}");
+    }
+    // A call that computes the value, a flag kept as data, and a flag handed on are no literal flags.
+    assert_eq!(
+        keys(&project),
+        [
+            "literal-flag jobs.flags.Picker.pick(first)",
+            "literal-flag jobs.flags.merge(skip_total)",
+            "literal-flag jobs.flags.render(compact)",
+            "literal-flag jobs.flags.scan(strict)",
+        ]
+    );
+}
+
+#[test]
+fn a_class_that_sets_up_more_attributes_than_a_reader_can_follow_is_a_wide_class() {
+    let project = project("smells", Some("wide_class"), "wide-class");
+    let result = run(&project, &[]);
+    assert!(result.stdout.contains(
+        "error[wide-class]: `jobs.engine.Engine.__init__` sets 22 attributes: a reader cannot keep that many in mind"
+    ));
+    // The groups that only some methods use. `describe` uses more than a reader holds in mind,
+    // and joins none.
+    for group in [
+        "`cache`, `cache_hits`, `cache_misses` go together: `forget`, `lookup` use them and no other attribute",
+        "`log`, `errors` go together: `note` uses them and no other attribute",
+        "`name`, `host`, `port`, `retries`, `timeout` and 3 more copy parameters of `__init__`",
+    ] {
+        assert!(result.stdout.contains(group), "{group}");
+    }
+    // `Pool` sets 15 attributes: three times what a reader holds in mind, which is the most.
+    assert_eq!(keys(&project), ["wide-class jobs.engine.Engine"]);
+}
+
+#[test]
+fn the_project_file_sets_the_limits_that_the_lints_count_against() {
+    let project = project("smells", Some("wide_class"), "limits");
+    let limits = |limits: &str| {
+        let pyproject =
+            "[project]\nname = \"jobs\"\nversion = \"0.1.0\"\n\n[tool.deslopy.limits]\n";
+        std::fs::write(project.join("pyproject.toml"), format!("{pyproject}{limits}\n")).unwrap();
+        run(&project, &[])
+    };
+    // Seven in mind: notes list seven names, and `describe`'s seven attributes make a group.
+    let seven = limits("held-in-mind = 7\nwide-class.attributes = 22");
+    assert_eq!(seven.code, Some(0));
+    assert!(!seven.stdout.contains("wide-class"));
+    let seven = limits("held-in-mind = 7\nwide-class = { attributes = 21 }");
+    assert_eq!(seven.code, Some(1));
+    assert!(seven.stdout.contains(
+        "`name`, `host`, `port`, `retries`, `timeout`, `verbose`, `region` and 1 more copy parameters"
+    ));
+    for (set, why) in [
+        ("held-in-mind = 12", "`tool.deslopy.limits.held-in-mind`: a whole number from 3 to 9"),
+        (
+            "long-file.lines = 0",
+            "`tool.deslopy.limits.long-file.lines`: a whole number of 1 or more",
+        ),
+        ("long-file.words = 10", "`tool.deslopy.limits`: no limit `long-file.words`"),
+    ] {
+        let wrong = limits(set);
+        assert_eq!(wrong.code, Some(2), "{set}");
+        assert!(wrong.stderr.contains(why), "{set}: {}", wrong.stderr);
+    }
+}
+
+#[test]
+fn functions_that_switch_on_the_same_kinds_are_a_repeated_switch_that_only_warns() {
+    let project = project("smells", Some("repeated_switch"), "repeated-switch");
+    let result = run(&project, &[]);
+    assert_eq!(result.code, Some(0));
+    for kinds in [
+        "the subclasses of `jobs.kinds.Shape`",
+        "the members of `jobs.kinds.Color`",
+        "the strings \"fast\", \"slow\"",
+    ] {
+        let message = format!(
+            "warning[repeated-switch]: 2 functions switch on {kinds}: a new kind must be added to each"
+        );
+        assert!(result.stdout.contains(&message), "{message}");
+    }
+    // A test of several kinds at once is a filter, and so are tests that `or` joins. A test with
+    // `is not` is a guard. A method of the enum is the enum's own. A switch that ends in
+    // `assert_never` is exhaustive.
+    assert_eq!(
+        keys(&project),
+        [
+            "repeated-switch \"fast\", \"slow\"",
+            "repeated-switch jobs.kinds.Color",
+            "repeated-switch jobs.kinds.Shape",
+        ]
+    );
+}
+
+/// Runs git in `project` with `arguments`, as a test user.
+fn git(project: &Path, arguments: &[&str]) {
+    let status = command("git", project)
+        .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(arguments)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn the_history_counts_what_grows_and_no_moved_code() {
+    let project = project("smells", Some("repeated_switch"), "history");
+    let git = |arguments: &[&str]| git(&project, arguments);
+    let commit = |message: &str| {
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", message]);
+    };
+    let edit = |file: &str, change: &dyn Fn(String) -> String| {
+        let path = project.join("src/jobs").join(file);
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        std::fs::write(&path, change(text)).unwrap();
+    };
+    let sides =
+        "\n\ndef sides(shape: Shape) -> int:\n    return 4 if isinstance(shape, Square) else 0\n";
+    let rolls = "\n\ndef rolls(shape: Shape) -> bool:\n    return isinstance(shape, Circle)\n";
+    git(&["init", "-q"]);
+    commit("the kinds, and switches on them");
+    edit("draw.py", &|text| text + sides);
+    commit("a switch");
+    edit("draw.py", &|text| text + rolls);
+    commit("another switch");
+    // A move adds no switch code.
+    edit("draw.py", &|text| text.replace(sides, ""));
+    edit("geometry.py", &|_| format!("from jobs.kinds import Shape, Square{sides}"));
+    commit("move a switch");
+    edit("kinds.py", &|text| text + "\n\nclass Hexagon(Shape):\n    pass\n");
+    commit("a kind");
+    let result = run(&project, &[]);
+    assert_eq!(result.code, Some(0));
+    assert!(result.stdout.contains(
+        "the history: 1 commit added a kind, and 2 commits added switch code for the kinds there were: the switches grow faster"
+    ));
+    assert!(
+        result
+            .stdout
+            .contains("the history: neither the kinds nor the switches grew since they came")
+    );
+    let mut pyproject = std::fs::read_to_string(project.join("pyproject.toml")).unwrap();
+    pyproject.push_str("\n[tool.deslopy]\nhistory = false\n");
+    std::fs::write(project.join("pyproject.toml"), pyproject).unwrap();
+    assert!(!run(&project, &[]).stdout.contains("= note: the history:"));
+}
+
+#[test]
+fn the_subclasses_of_two_classes_that_come_in_pairs_are_a_parallel_hierarchy_that_only_warns() {
+    let project = project("smells", Some("parallel_hierarchy"), "parallel-hierarchy");
+    let result = run(&project, &[]);
+    assert_eq!(result.code, Some(0));
+    assert!(result.stdout.contains(
+        "warning[parallel-hierarchy]: The subclasses of `jobs.formats.Reader` and \
+         `jobs.formats.TextWriter` come in pairs: 3 kinds have a class in each, `Csv`, `Json`, `Xml`"
+    ));
+    assert!(result.stdout.contains("let each class of one hierarchy hold one of the other"));
+    // `Writer` holds the same pairs as `TextWriter`, which is lower, and `Parser` has too few.
+    assert_eq!(keys(&project), ["parallel-hierarchy jobs.formats.Reader,jobs.formats.TextWriter"]);
+}
+
+#[test]
+fn readme_text_that_a_reader_cannot_scan_is_a_wall_of_text_that_only_warns() {
+    let project = project("smells", Some("wall_of_text"), "wall-of-text");
+    let result = run(&project, &[]);
+    assert_eq!(result.code, Some(0));
+    for message in [
+        "README.md:9:1",
+        "a paragraph of 90 words in 5 sentences: readers skip a wall of text",
+        "a heading that lists 4 things: a heading names one",
+        "3 of the 4 items of a list hold 3 sentences or more: readers skip a wall of text",
+        "4 of its 4 items start with a code span: a table keyed by it reads faster",
+        "a table cell of 45 words in 3 sentences: a cell holds one fact",
+        "210 words with no heading, short list, table, code or picture between them",
+    ] {
+        assert!(result.stdout.contains(message), "{message}");
+    }
+    // A paragraph of 79 words, prose that code splits, commas in parentheses,
+    // short items, a short cell and a badge are not reported.
+    assert_eq!(
+        keys(&project),
+        [
+            "wall-of-text README.md#lints:list",
+            "wall-of-text README.md#options-flags-and-more-modes-and-kinds:heading",
+            "wall-of-text README.md#story:stretch",
+            "wall-of-text README.md#table:cell",
+            "wall-of-text README.md#usage:paragraph",
+        ]
+    );
+    // The README concerns the project, not one package of it.
+    assert!(!run(&project, &["jobs"]).stdout.contains("wall-of-text"));
+}
+
+#[test]
+fn sibling_overrides_that_repeat_statements_are_a_copied_override_that_only_warns() {
+    let project = project("smells", Some("copied_override"), "copied-override");
+    let result = run(&project, &[]);
+    assert_eq!(result.code, Some(0));
+    assert!(result.stdout.contains(
+        "warning[copied-override]: Subclasses of `jobs.reports.Report` repeat up to 3 statements in `render`: `Html`, `Text`"
+    ));
+    assert!(result.stdout.contains("the others are at src/jobs/reports.py:23:1"));
+    // The two statements that the overrides of `title` share are too few.
+    assert_eq!(keys(&project), ["copied-override jobs.reports.Report.render"]);
+}
+
+#[test]
+fn a_check_of_whether_a_class_has_an_attribute_is_over_validation() {
+    // A class that makes attributes, or that inherits from outside the project, may have any.
+    let project = project("smells", Some("attribute_check"), "attribute-check");
+    let result = run(&project, &[]);
+    for answer in [
+        "`jobs.ops.Op` has `name`, which it has",
+        "`jobs.ops.Op` has `dim`, which only classes below it have: `jobs.ops.SumOp`",
+        "`jobs.ops.Op` has `size`, which no class of the project has",
+    ] {
+        assert!(result.stdout.contains(answer), "{answer}");
+    }
+    assert_eq!(
+        keys(&project),
+        [
+            "over-validation jobs.ops.Op.dim",
+            "over-validation jobs.ops.Op.name",
+            "over-validation jobs.ops.Op.size",
+        ]
+    );
+}
+
+#[test]
+fn a_report_shows_the_errors_that_matter_most_and_full_shows_them_all() {
+    let project = project("field_leak", None, "ranked");
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    // A README that only warns.
+    let readme = tests.join("variants/smells/wall_of_text/README.md");
+    std::fs::copy(readme, project.join("README.md")).unwrap();
+    let mut pyproject = std::fs::read_to_string(project.join("pyproject.toml")).unwrap();
+    pyproject.push_str("\n[tool.deslopy.limits]\nshown = 2\n");
+    std::fs::write(project.join("pyproject.toml"), pyproject).unwrap();
+
+    // `items` is known in 5 places, and `head` in 1: the larger comes first.
+    let top = run(&project, &[]);
+    assert_eq!(top.code, Some(1));
+    let items = top.stdout.find("error[field-leak]: `RunQueue.items`").unwrap();
+    let head = top.stdout.find("error[field-leak]: `RunQueue.head`").unwrap();
+    assert!(items < head);
+    assert!(!top.stdout.contains("warning["));
+    assert!(top.stdout.ends_with(
+        "note: these are the 2 of 7 reports that matter most: `--full` shows all\n\
+         deslopy: 2 errors, 5 warnings, well done!\n"
+    ));
+
+    let full = run(&project, &["--full"]);
+    assert_eq!(full.code, Some(1));
+    assert_eq!(full.stdout.matches("warning[wall-of-text]").count(), 5);
+    assert!(full.stdout.find("warning[").unwrap() > full.stdout.find("RunQueue.head").unwrap());
+    assert!(!full.stdout.contains("matter most"));
+    let json = run(&project, &["--full", "--json"]);
+    assert!(json.stderr.contains("'--full' and '--json' cannot be given together"));
+}
+
+#[test]
+fn a_dependency_that_the_environment_does_not_hold_is_named_with_how_to_name_another() {
+    let project = project("field_leak", None, "environment");
+    let pyproject = project.join("pyproject.toml");
+    let mut text = std::fs::read_to_string(&pyproject).unwrap();
+    text.push_str("dependencies = [\"left-pad>=1\"]\n");
+    std::fs::write(&pyproject, &text).unwrap();
+    let missing = run(&project, &[]);
+    assert!(missing.stderr.contains(
+        "deslopy: 1 distribution that `[project] dependencies` requires is not installed: \
+         `left-pad`"
+    ));
+    assert!(missing.stderr.contains("install the project's dependencies there, or name another"));
+
+    // An environment that holds it, outside the project's `.venv`.
+    let environment = project.join("envs/main");
+    let distribution = environment.join("lib/python3.12/site-packages/left_pad-1.0.dist-info");
+    std::fs::create_dir_all(&distribution).unwrap();
+    std::fs::write(distribution.join("METADATA"), "Name: left-pad\n").unwrap();
+    std::fs::write(distribution.join("RECORD"), "left_pad/__init__.py,,\n").unwrap();
+    std::fs::write(environment.join("pyvenv.cfg"), "home = /usr/bin\nversion = 3.12.0\n").unwrap();
+    let named = run(&project, &["--python", "envs/main"]);
+    assert!(!named.stderr.contains("not installed"), "{}", named.stderr);
+    text.push_str("\n[tool.deslopy.environment]\npython = \"envs/main\"\n");
+    std::fs::write(&pyproject, &text).unwrap();
+    let set = run(&project, &[]);
+    assert!(!set.stderr.contains("not installed"), "{}", set.stderr);
+
+    let wrong = run(&project, &["--python", "envs/none"]);
+    assert_eq!(wrong.code, Some(2));
+    assert!(wrong.stderr.contains("Invalid `--python` argument `envs/none`"), "{}", wrong.stderr);
+}
+
+#[test]
+fn a_file_that_does_not_parse_is_named_and_the_others_are_read() {
+    let project = project("field_leak", None, "unparsed");
+    std::fs::write(project.join("src/runqueue/broken.py"), "def broken(:\n    pass\n").unwrap();
+    let result = run(&project, &[]);
+    assert!(result.stderr.contains("deslopy: src/runqueue/broken.py:1:"), "{}", result.stderr);
+    assert!(result.stderr.contains("cannot parse: "));
+    assert!(result.stdout.contains("error[field-leak]: `RunQueue.items`"));
+}
+
+#[test]
+fn in_each_lint_the_code_that_changes_most_comes_first_and_the_history_follows_renames() {
+    let project = project("field_leak", None, "churn");
+    let pool = "class Pool:\n    def __init__(self) -> None:\n        self.free: list[int] = []\n        \
+                self.size = 0\n\n    def take(self) -> int:\n        self.size -= 1\n        \
+                return self.free.pop()\n\n\ndef drain(pool: Pool) -> None:\n    pool.free.clear()\n";
+    let path = |name: &str| project.join("src/runqueue").join(name);
+    std::fs::write(path("pool.py"), pool).unwrap();
+    let commit = |message: &str| {
+        git(&project, &["add", "-A"]);
+        git(&project, &["commit", "-qm", message]);
+    };
+    let grow = |name: &str, line: &str| {
+        let text = std::fs::read_to_string(path(name)).unwrap();
+        std::fs::write(path(name), text + line).unwrap();
+    };
+    git(&project, &["init", "-q"]);
+    commit("the queue and the pool");
+    grow("pool.py", "\n\nLIMIT = 1\n");
+    commit("a limit");
+    grow("pool.py", "\n\nSTEP = 1\n");
+    commit("a step");
+    git(&project, &["mv", "src/runqueue/pool.py", "src/runqueue/pools.py"]);
+    commit("rename the pool");
+    grow("pools.py", "\n\nSPARE = 1\n");
+    commit("a spare");
+
+    let result = run(&project, &[]);
+    // `Pool.free` is known in one place, but its code changed most; a pure rename changes none.
+    let at = |text: &str| result.stdout.find(text).unwrap();
+    assert!(at("`Pool.free` is known outside") < at("`RunQueue.items` is known outside"));
+    assert!(result.stdout.contains(
+        "  --> src/runqueue/pools.py:12:1\n  = note: the history: 4 commits of the last 12 months \
+         changed its code\n"
+    ));
+    assert!(result.stdout.contains(
+        "= note: the history: 1 commit of the last 12 months changed its code, 1 of them in 2 or \
+         more of its 3 modules"
+    ));
+}

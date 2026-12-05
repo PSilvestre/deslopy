@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100" viewBox="0 0 400 100" role="img" aria-labelledby="title">
+  <title id="title">deslopy</title>
+  <style>
+    .ink { fill: #1f2328; }
+    .accent { fill: #0b7a83; }
+    .faint { opacity: 0.25; }
+    text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; font-size: 46px; font-weight: 600; }
+    @media (prefers-color-scheme: dark) {
+      .ink { fill: #e6edf3; }
+      .accent { fill: #3cc4cf; }
+      .faint { opacity: 0.3; }
+    }
+  </style>
+  <!-- Modules as A Philosophy of Software Design draws them: the band on top
+       is the interface, the area under it what the module does. -->
+  <!-- Shallow: a wide interface over little. -->
+  <g class="faint">
+    <rect class="accent" x="10" y="68" width="60" height="6"/>
+    <rect class="ink" x="10" y="74" width="60" height="14"/>
+  </g>
+  <!-- Deep: a narrow interface over much. -->
+  <rect class="accent" x="84" y="10" width="28" height="6"/>
+  <rect class="ink" x="84" y="16" width="28" height="72"/>
+  <text x="132" y="62"><tspan class="ink">deslo</tspan><tspan class="accent">py</tspan></text>
+</svg>

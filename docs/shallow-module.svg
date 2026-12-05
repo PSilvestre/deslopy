@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 982 465" width="982" height="465" role="img" aria-label="shallow-module: buy calls has, stock, set_stock and price of Catalog to take one item; after, Catalog has reserve, which does those steps, and shows three methods">
+  <style>
+    text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; font-size: 12px; fill: #24292f; }
+    .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 15px; font-weight: 600; }
+    .label { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; }
+    .file { fill: #57606a; }
+    .card { fill: #ffffff; stroke: #d0d7de; }
+    .head { fill: #f6f8fa; }
+    .bad { fill: #ffebe9; } .badbar { fill: #cf222e; } .badtext { fill: #cf222e; }
+    .good { fill: #dafbe1; } .goodbar { fill: #1a7f37; } .goodtext { fill: #1a7f37; }
+    .arrow-bad { stroke: #cf222e; stroke-width: 1.6; fill: none; }
+    .arrow-good { stroke: #1a7f37; stroke-width: 1.6; fill: none; }
+    .tip-bad { fill: #cf222e; } .tip-good { fill: #1a7f37; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #e6edf3; }
+      .file { fill: #8d96a0; }
+      .card { fill: #0d1117; stroke: #30363d; }
+      .head { fill: #161b22; }
+      .bad { fill: #3c1618; } .badbar, .tip-bad { fill: #f85149; } .badtext { fill: #ff7b72; }
+      .good { fill: #12261e; } .goodbar, .tip-good { fill: #3fb950; } .goodtext { fill: #56d364; }
+      .arrow-bad { stroke: #f85149; } .arrow-good { stroke: #3fb950; }
+    }
+  </style>
+  <defs>
+    <marker id="bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="tip-bad"/></marker>
+    <marker id="good" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="tip-good"/></marker>
+  </defs>
+  <text class="title" x="16" y="28">shallow-module: Catalog shows six small methods</text>
+  <text class="label" x="16" y="60"><tspan class="badtext" font-weight="600">Before</tspan>  buy takes an item from the stock in four calls</text>
+  <rect class="card" x="16" y="72" width="443.0" height="152" rx="6"/>
+  <path class="head" d="M16.5,98 V78 q0,-5.5 5.5,-5.5 H453.0 q5.5,0 5.5,5.5 V98 z"/>
+  <text class="file" x="28" y="89">checkout.py</text>
+  <text x="28" y="117.5" xml:space="preserve">def buy(catalog: Catalog, cart: Cart, name: str) -&gt; bool:</text>
+  <rect class="bad" x="17" y="123.0" width="441.0" height="19"/>
+  <rect class="badbar" x="17" y="123.0" width="3" height="19"/>
+  <text x="28" y="136.5" xml:space="preserve">    if not catalog.has(name) or catalog.stock(name) == 0:</text>
+  <text x="28" y="155.5" xml:space="preserve">        return False</text>
+  <rect class="bad" x="17" y="161.0" width="441.0" height="19"/>
+  <rect class="badbar" x="17" y="161.0" width="3" height="19"/>
+  <text x="28" y="174.5" xml:space="preserve">    catalog.set_stock(name, catalog.stock(name) - 1)</text>
+  <rect class="bad" x="17" y="180.0" width="441.0" height="19"/>
+  <rect class="badbar" x="17" y="180.0" width="3" height="19"/>
+  <text x="28" y="193.5" xml:space="preserve">    cart.add(name, catalog.price(name))</text>
+  <text x="28" y="212.5" xml:space="preserve">    return True</text>
+  <rect class="card" x="523.0" y="72" width="443.0" height="171" rx="6"/>
+  <path class="head" d="M523.5,98 V78 q0,-5.5 5.5,-5.5 H960.0 q5.5,0 5.5,5.5 V98 z"/>
+  <text class="file" x="535.0" y="89">catalog/__init__.py</text>
+  <text x="535.0" y="117.5" xml:space="preserve">class Catalog:</text>
+  <text x="535.0" y="136.5" xml:space="preserve">    def add(self, name, price, count): ...</text>
+  <text x="535.0" y="155.5" xml:space="preserve">    def names(self): ...</text>
+  <rect class="bad" x="524.0" y="161.0" width="441.0" height="19"/>
+  <rect class="badbar" x="524.0" y="161.0" width="3" height="19"/>
+  <text x="535.0" y="174.5" xml:space="preserve">    def has(self, name): ...</text>
+  <rect class="bad" x="524.0" y="180.0" width="441.0" height="19"/>
+  <rect class="badbar" x="524.0" y="180.0" width="3" height="19"/>
+  <text x="535.0" y="193.5" xml:space="preserve">    def price(self, name): ...</text>
+  <rect class="bad" x="524.0" y="199.0" width="441.0" height="19"/>
+  <rect class="badbar" x="524.0" y="199.0" width="3" height="19"/>
+  <text x="535.0" y="212.5" xml:space="preserve">    def stock(self, name): ...</text>
+  <rect class="bad" x="524.0" y="218.0" width="441.0" height="19"/>
+  <rect class="badbar" x="524.0" y="218.0" width="3" height="19"/>
+  <text x="535.0" y="231.5" xml:space="preserve">    def set_stock(self, name, count): ...</text>
+  <path class="arrow-bad" d="M459.0,132.5 C489.5,132.5 489.5,170.5 520.0,170.5" marker-end="url(#bad)"/>
+  <path class="arrow-bad" d="M459.0,132.5 C489.5,132.5 489.5,208.5 520.0,208.5" marker-end="url(#bad)"/>
+  <path class="arrow-bad" d="M459.0,170.5 C489.5,170.5 489.5,227.5 520.0,227.5" marker-end="url(#bad)"/>
+  <path class="arrow-bad" d="M459.0,189.5 C489.5,189.5 489.5,189.5 520.0,189.5" marker-end="url(#bad)"/>
+  <text class="label" x="16" y="279"><tspan class="goodtext" font-weight="600">After</tspan>  Catalog does the steps in one method, and keeps the stock to itself</text>
+  <rect class="card" x="16" y="291" width="443.0" height="152" rx="6"/>
+  <path class="head" d="M16.5,317 V297 q0,-5.5 5.5,-5.5 H453.0 q5.5,0 5.5,5.5 V317 z"/>
+  <text class="file" x="28" y="308">checkout.py</text>
+  <text x="28" y="336.5" xml:space="preserve">def buy(catalog: Catalog, cart: Cart, name: str) -&gt; bool:</text>
+  <rect class="good" x="17" y="342.0" width="441.0" height="19"/>
+  <rect class="goodbar" x="17" y="342.0" width="3" height="19"/>
+  <text x="28" y="355.5" xml:space="preserve">    price = catalog.reserve(name)</text>
+  <text x="28" y="374.5" xml:space="preserve">    if price is None:</text>
+  <text x="28" y="393.5" xml:space="preserve">        return False</text>
+  <text x="28" y="412.5" xml:space="preserve">    cart.add(name, price)</text>
+  <text x="28" y="431.5" xml:space="preserve">    return True</text>
+  <rect class="card" x="523.0" y="291" width="443.0" height="133" rx="6"/>
+  <path class="head" d="M523.5,317 V297 q0,-5.5 5.5,-5.5 H960.0 q5.5,0 5.5,5.5 V317 z"/>
+  <text class="file" x="535.0" y="308">catalog/__init__.py</text>
+  <text x="535.0" y="336.5" xml:space="preserve">class Catalog:</text>
+  <text x="535.0" y="355.5" xml:space="preserve">    def add(self, name, price, count): ...</text>
+  <text x="535.0" y="374.5" xml:space="preserve">    def names(self): ...</text>
+  <rect class="good" x="524.0" y="380.0" width="441.0" height="19"/>
+  <rect class="goodbar" x="524.0" y="380.0" width="3" height="19"/>
+  <text x="535.0" y="393.5" xml:space="preserve">    def reserve(self, name) -&gt; int | None:</text>
+  <rect class="good" x="524.0" y="399.0" width="441.0" height="19"/>
+  <rect class="goodbar" x="524.0" y="399.0" width="3" height="19"/>
+  <text x="535.0" y="412.5" xml:space="preserve">        &quot;&quot;&quot;Takes one from the stock; returns its price.&quot;&quot;&quot;</text>
+  <path class="arrow-good" d="M459.0,351.5 C489.5,351.5 489.5,389.5 520.0,389.5" marker-end="url(#good)"/>
+</svg>

@@ -1,0 +1,421 @@
+//! What the git history says of the findings. It reads the commits that
+//! change the Python files that are not tests, oldest first, once: git
+//! writes them while deslopy reads the code.
+//!
+//! Each finding's weight is how often its code changes: the commits of the
+//! last months (the limit `history.months`, from the last commit) that change
+//! its files. In each lint, the report shows those that change most first: a
+//! problem in code that changes often costs the most. Across lints, the
+//! count favors the widest findings, so the order of the lints stays. A note
+//! says how many, and for a finding in more than one module, how many of
+//! them change two or more of its modules together.
+//!
+//! For the switches that `repeated-switch` finds, it counts the commits that
+//! add a kind and those that add switch code for the kinds there are, in a
+//! note. The design must make cheap what grows more often. It finds the kinds by name, as the finding
+//! writes them. A line is a test when it calls `isinstance`, compares, or is
+//! a `case`.
+//!
+//! An agent that fixes a finding adds commits to the history, and the history
+//! must not report the fix. It makes no finding: it weighs the findings that
+//! the code shows, and a fix removes what the code shows. And it counts
+//! growth, not change. A kind is new in the first commit that writes it. A
+//! commit adds switch code when it adds more tests of the kinds than it
+//! removes. The commit in which the kinds first come counts as none. So code
+//! that a commit moves, and a rewrite that removes switches, add nothing.
+//!
+//! A project reads its history unless `history = false` in `[tool.deslopy]`.
+//! Without `history = true`, a project that is not in a git repository, or
+//! whose clone is shallow, reads none, and says nothing of it.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread::JoinHandle;
+
+use crate::limits::Limit;
+use crate::lint::{Diagnostic, counted};
+use crate::model::{FileId, Model, NodeId};
+use crate::{Error, TOOL};
+
+/// The files that the history reads: Python, and not tests, as deslopy reads tests.
+const PATHS: [&str; 7] = [
+    "*.py",
+    ":(exclude,glob)**/test/**",
+    ":(exclude,glob)**/tests/**",
+    ":(exclude,glob)**/test_*.py",
+    ":(exclude,glob)**/*_test.py",
+    ":(exclude,glob)**/*_tests.py",
+    ":(exclude,glob)**/conftest.py",
+];
+
+/// The seconds of a month, on average.
+const MONTH: i64 = 2_629_746;
+
+/// By how code writes it: each kind, as a finding and the kind's place in it.
+type Written<'m> = HashMap<&'m str, Vec<(usize, usize)>>;
+
+/// What the history holds of the project's files.
+pub(crate) struct History {
+    /// The commits of the last months, each by the files that it changed.
+    recent: Vec<BTreeSet<FileId>>,
+}
+
+/// The git log of a project, which git writes while deslopy reads the code.
+pub(crate) struct Log {
+    asked: Option<bool>,
+    /// What git writes, or why it does not.
+    written: Option<JoinHandle<Result<String, Error>>>,
+}
+
+/// What `history` in `[tool.deslopy]` of `project`, a parsed
+/// `pyproject.toml`, says: read the history, do not, or `None` for as it can.
+pub(crate) fn asked(project: &toml::Table) -> Result<Option<bool>, String> {
+    let set = project.get("tool").and_then(|tool| tool.get("deslopy")?.get("history"));
+    set.map(|set| set.as_bool().ok_or("`tool.deslopy.history`: true or false".to_owned()))
+        .transpose()
+}
+
+/// Starts git on the log of the project at `root`, if `asked`, what
+/// [`asked`] says, wants it read.
+pub(crate) fn start(root: &Path, asked: Option<bool>) -> Result<Log, Error> {
+    let none = Log { asked, written: None };
+    if asked == Some(false) {
+        return Ok(none);
+    }
+    match is_shallow(root) {
+        Ok(true) | Err(_) if asked.is_none() => return Ok(none),
+        Err(error) => return Err(error),
+        Ok(true) => {
+            eprintln!("{TOOL}: the git history is shallow: it counts only the commits it holds");
+        }
+        Ok(false) => {}
+    }
+    let root = root.to_owned();
+    Ok(Log { asked, written: Some(std::thread::spawn(move || written(&root))) })
+}
+
+impl Log {
+    /// The history, once git has written it, with what it shows of the kinds
+    /// of `model`'s findings, if the project reads one.
+    pub(crate) fn read(self, model: &mut Model) -> Result<Option<History>, Error> {
+        let Some(written) = self.written else { return Ok(None) };
+        match written.join().expect("git's reader does not panic") {
+            Ok(log) => Ok(Some(history(model, &log))),
+            Err(_) if self.asked.is_none() => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// Reads `log`, the git log of `model`'s project, and adds to its findings
+/// what it shows of their kinds.
+fn history(model: &mut Model, log: &str) -> History {
+    let mut written: Written = HashMap::new();
+    for (at, finding) in model.findings.iter().enumerate() {
+        for (kind, name) in finding.kinds.iter().enumerate() {
+            written.entry(name).or_default().push((at, kind));
+        }
+    }
+    let mut counts: Vec<Count> =
+        model.findings.iter().map(|finding| Count::new(finding.kinds.len())).collect();
+    let mut commit = Commit::default();
+    let mut changes: Vec<Change> = Vec::new();
+    lines(log, |line| match line {
+        Line::Commit(time) => {
+            commit.close(&mut counts);
+            changes.push(Change { time, files: Vec::new(), renames: Vec::new() });
+        }
+        Line::File(path) => {
+            if let Some(change) = changes.last_mut() {
+                change.files.push(path);
+            }
+        }
+        Line::Renamed(from, to) => {
+            if let Some(change) = changes.last_mut() {
+                change.renames.push((from, to));
+            }
+        }
+        Line::Added(text) => commit.note(text, 1, &written, &counts),
+        Line::Removed(text) => commit.note(text, -1, &written, &counts),
+    });
+    commit.close(&mut counts);
+    let findings = model.findings.iter_mut().zip(&counts);
+    for (finding, count) in findings.filter(|(_, count)| count.started()) {
+        finding.notes.push(count.note());
+    }
+    History { recent: recent(&changes, model) }
+}
+
+/// What one commit changed: when, the files it changed, by their names
+/// then, and the files it renamed.
+struct Change<'a> {
+    time: i64,
+    files: Vec<&'a str>,
+    renames: Vec<(&'a str, &'a str)>,
+}
+
+/// The files of `model` that each commit of the last months changed, newest
+/// first. A file is known by its name now: the history follows its renames.
+fn recent(changes: &[Change], model: &Model) -> Vec<BTreeSet<FileId>> {
+    let ids: HashMap<&str, FileId> = (model.files.iter().enumerate())
+        .map(|(at, file)| (file.path.as_str(), FileId::new(at)))
+        .collect();
+    let last = changes.iter().map(|change| change.time).max().unwrap_or_default();
+    let since =
+        last - MONTH * i64::try_from(Limit::HistoryMonths.get()).unwrap_or(i64::MAX / MONTH);
+    // By a name that a file had, its name now.
+    let mut now: HashMap<&str, &str> = HashMap::new();
+    let mut recent = Vec::new();
+    for change in changes.iter().rev() {
+        if change.time >= since {
+            let files: BTreeSet<FileId> = (change.files.iter())
+                .filter_map(|path| ids.get(named(&now, path)).copied())
+                .collect();
+            if !files.is_empty() {
+                recent.push(files);
+            }
+        }
+        let renamed: Vec<(&str, &str)> =
+            change.renames.iter().map(|&(from, to)| (from, named(&now, to))).collect();
+        now.extend(renamed);
+    }
+    recent
+}
+
+/// The name now of the file that had the name `path`, by the renames in `now`.
+fn named<'a>(now: &HashMap<&'a str, &'a str>, path: &'a str) -> &'a str {
+    now.get(path).copied().unwrap_or(path)
+}
+
+impl History {
+    /// Gives each of `diagnostics` its weight: the recent commits that
+    /// changed its files. Its first note says how many, and how many of them
+    /// changed two or more of its modules.
+    pub(crate) fn weigh(&self, model: &Model, diagnostics: &mut [Diagnostic]) {
+        let module = |file: &FileId| model.files[file.index()].module;
+        let months = counted(Limit::HistoryMonths.get(), "month");
+        for diagnostic in diagnostics {
+            let (mut changed, mut together) = (0, 0);
+            for files in &self.recent {
+                let touched: BTreeSet<NodeId> = files
+                    .iter()
+                    .filter(|file| diagnostic.files.contains(file))
+                    .map(module)
+                    .collect();
+                changed += usize::from(!touched.is_empty());
+                together += usize::from(touched.len() > 1);
+            }
+            diagnostic.weight = changed;
+            if changed == 0 {
+                continue;
+            }
+            let modules: BTreeSet<NodeId> = diagnostic.files.iter().map(module).collect();
+            let together = match modules.len() {
+                1 => String::new(),
+                count => format!(", {together} of them in 2 or more of its {count} modules"),
+            };
+            let changed = counted(changed, "commit");
+            let note =
+                format!("the history: {changed} of the last {months} changed its code{together}");
+            diagnostic.notes.insert(0, note);
+        }
+    }
+}
+
+/// What the history shows of the kinds of one finding so far.
+struct Count {
+    /// By kind: whether a commit wrote it yet.
+    born: Vec<bool>,
+    /// The commits that add a kind.
+    kinds: usize,
+    /// The commits that add switch code for the kinds there are.
+    switches: usize,
+}
+
+impl Count {
+    fn new(kinds: usize) -> Count {
+        Count { born: vec![false; kinds], kinds: 0, switches: 0 }
+    }
+
+    /// The kinds have come: a commit wrote one of them.
+    fn started(&self) -> bool {
+        self.born.contains(&true)
+    }
+
+    fn note(&self) -> String {
+        let (kinds, switches) = (self.kinds, self.switches);
+        if kinds + switches == 0 {
+            return "the history: neither the kinds nor the switches grew since they came"
+                .to_owned();
+        }
+        let faster = match kinds.cmp(&switches) {
+            std::cmp::Ordering::Less => "the switches grow faster",
+            std::cmp::Ordering::Greater => "the kinds grow faster",
+            std::cmp::Ordering::Equal => "both grow alike",
+        };
+        format!(
+            "the history: {} added a kind, and {} added switch code for the kinds there were: {faster}",
+            counted(kinds, "commit"),
+            counted(switches, "commit")
+        )
+    }
+}
+
+/// What the commit being read does to each finding, by its index.
+#[derive(Default)]
+struct Commit {
+    /// The kinds that it writes first.
+    births: HashMap<usize, HashSet<usize>>,
+    /// The tests of older kinds that it adds, less those it removes.
+    tests: HashMap<usize, isize>,
+}
+
+impl Commit {
+    /// Notes a line that the commit adds (`sign` 1) or removes (`sign` -1).
+    fn note(&mut self, line: &str, sign: isize, written: &Written, counts: &[Count]) {
+        let mut test = None;
+        tokens(line, |token| {
+            for &(at, kind) in written.get(token).into_iter().flatten() {
+                if !counts[at].born[kind] {
+                    if sign > 0 {
+                        self.births.entry(at).or_default().insert(kind);
+                    }
+                } else if *test.get_or_insert_with(|| is_test(line)) {
+                    *self.tests.entry(at).or_default() += sign;
+                }
+            }
+        });
+    }
+
+    /// Adds what the commit did to `counts`, and starts the next commit.
+    fn close(&mut self, counts: &mut [Count]) {
+        let Commit { births, tests } = std::mem::take(self);
+        for (at, count) in counts.iter_mut().enumerate() {
+            let born = births.get(&at);
+            if count.started() {
+                count.kinds += usize::from(born.is_some());
+                count.switches += usize::from(tests.get(&at).is_some_and(|&net| net > 0));
+            }
+            for &kind in born.into_iter().flatten() {
+                count.born[kind] = true;
+            }
+        }
+    }
+}
+
+/// Whether `line` tests a value: it calls `isinstance`, compares, or is a `case`.
+fn is_test(line: &str) -> bool {
+    ["isinstance(", "==", "!=", " is ", " in "].iter().any(|op| line.contains(op))
+        || line.trim_start().starts_with("case ")
+}
+
+/// Calls `each` with the names and strings in `line`: each dotted name
+/// with each of its tails, `top.ReduceOp` and `ReduceOp`, and each string in
+/// double quotes.
+fn tokens(line: &str, mut each: impl FnMut(&str)) {
+    let mut rest = line;
+    while let Some(start) =
+        rest.find(|c: char| c.is_alphanumeric() || c == '_' || c == '"' || c == '\'')
+    {
+        rest = &rest[start..];
+        let quote = rest.chars().next().filter(|&c| c == '"' || c == '\'');
+        if let Some(quote) = quote {
+            let inner = &rest[1..];
+            let (text, after) = inner.split_once(quote).unwrap_or((inner, ""));
+            each(&format!("\"{text}\""));
+            rest = after;
+            continue;
+        }
+        let end = rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+            .unwrap_or(rest.len());
+        let name = rest[..end].trim_end_matches('.');
+        each(name);
+        name.match_indices('.').for_each(|(dot, _)| each(&name[dot + 1..]));
+        rest = &rest[end..];
+    }
+}
+
+/// A line of the history that matters.
+enum Line<'a> {
+    /// The start of the next commit, with its time.
+    Commit(i64),
+    /// A file that the commit changes, by its name after the commit.
+    File(&'a str),
+    /// A file that the commit renames: its name before, and after.
+    Renamed(&'a str, &'a str),
+    Added(&'a str),
+    Removed(&'a str),
+}
+
+/// What git writes of the commits that change the files of [`PATHS`]
+/// below `root`, oldest first.
+fn written(root: &Path) -> Result<String, Error> {
+    let arguments = [
+        "log",
+        "--reverse",
+        "--no-merges",
+        "--find-renames",
+        "--unified=0",
+        "--relative",
+        "--format=%x00%ct",
+        "-p",
+        "--",
+    ];
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(["-c", "core.quotepath=off"])
+        .args(arguments)
+        .args(PATHS)
+        .stderr(Stdio::null())
+        .output()
+        .map_err(failed)?;
+    if !output.status.success() {
+        return Err(Error::new(format!("history: git log failed: {}", output.status)));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Calls `each` with each line of `log` that matters, in order.
+fn lines<'a>(log: &'a str, mut each: impl FnMut(Line<'a>)) {
+    let mut header = false;
+    let mut renamed = None;
+    for line in log.split('\n') {
+        if let Some(time) = line.strip_prefix('\0') {
+            each(Line::Commit(time.trim().parse().unwrap_or_default()));
+        } else if line.starts_with("diff --git ") {
+            header = true;
+        } else if header {
+            header = !line.starts_with("@@");
+            if let Some(file) = line.strip_prefix("+++ b/") {
+                each(Line::File(file));
+            } else if let Some(from) = line.strip_prefix("rename from ") {
+                renamed = Some(from);
+            } else if let (Some(to), Some(from)) = (line.strip_prefix("rename to "), renamed.take())
+            {
+                each(Line::Renamed(from, to));
+            }
+        } else if let Some(added) = line.strip_prefix('+') {
+            each(Line::Added(added));
+        } else if let Some(removed) = line.strip_prefix('-') {
+            each(Line::Removed(removed));
+        }
+    }
+}
+
+/// The error of a git that does not run.
+fn failed(error: impl std::fmt::Display) -> Error {
+    Error::new(format!("history: git: {error}"))
+}
+
+/// Whether the git repository at `root` holds only the latest commits of its history.
+fn is_shallow(root: &Path) -> Result<bool, Error> {
+    let arguments = ["rev-parse", "--is-shallow-repository"];
+    let output = Command::new("git").current_dir(root).args(arguments).output().map_err(failed)?;
+    if !output.status.success() {
+        let why = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::new(format!("history: {}", why.trim())));
+    }
+    Ok(output.stdout.trim_ascii() == b"true")
+}

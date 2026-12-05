@@ -1,0 +1,7 @@
+[project]
+name = "jobs"
+version = "0.1.0"
+dependencies = ["Py_Yaml>=6", "attrs", "uvloop; sys_platform != 'win32'"]
+
+[project.optional-dependencies]
+fast = ["orjson"]

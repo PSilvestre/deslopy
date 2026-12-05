@@ -1,0 +1,302 @@
+//! Every reference from a module's code to an item: each name it reads and
+//! each attribute it names that ty resolves to one, outside `import`
+//! statements and string annotations included. A reference is held by the
+//! innermost item whose definition holds it.
+
+use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor, TraversalSignal};
+use ruff_python_ast::{AnyNodeRef, Expr, ExprCall, ExprContext, ExprRef, Stmt};
+use ruff_text_size::{Ranged, TextRange, TextSize};
+
+use super::definitions::{called, receiver};
+use super::interfaces::{Class, Instances};
+use super::overrides::Overrides;
+use super::resolve::Resolver;
+use super::switches::Switches;
+use super::validation::Seen;
+use super::wrappers::{self, Candidate};
+use crate::model::{FileId, Item, ItemId, ItemKind, NodeId, Reference};
+
+/// Functions that make a new container of what they are given.
+const COPIES: [&str; 8] =
+    ["copy", "deepcopy", "dict", "frozenset", "list", "set", "sorted", "tuple"];
+
+/// The references of the modules, their functions that may be wrappers,
+/// and what they show of calls.
+#[derive(Default)]
+pub(super) struct Found<'db> {
+    pub(super) references: Vec<Reference>,
+    pub(super) candidates: Vec<(ItemId, Candidate)>,
+    pub(super) seen: Seen,
+    pub(super) classes: Vec<Class>,
+    pub(super) instances: Instances<'db>,
+    pub(super) switches: Switches,
+    pub(super) overrides: Overrides,
+}
+
+/// A module being read, and the items of the project.
+#[derive(Clone, Copy)]
+pub(super) struct Module<'m> {
+    pub(super) id: FileId,
+    pub(super) node: NodeId,
+    /// It is a package's `__init__`: what it imports is the package's interface.
+    pub(super) package: bool,
+    pub(super) items: &'m [Item],
+}
+
+/// Adds to `found` the references `body`, the code of `module`, makes.
+pub(super) fn read<'db>(
+    found: &mut Found<'db>,
+    module: Module<'_>,
+    resolver: &Resolver<'_, 'db>,
+    body: &[Stmt],
+) {
+    let mut walk =
+        Walk { resolver, module, found, holder: None, receiver: None, parents: Vec::new() };
+    walk.visit_body(body);
+}
+
+struct Walk<'a, 'w, 'db> {
+    resolver: &'w Resolver<'w, 'db>,
+    module: Module<'w>,
+    found: &'w mut Found<'db>,
+    holder: Option<ItemId>,
+    /// In a method: its first parameter, `self` or `cls`, and its class.
+    receiver: Option<(&'a str, ItemId)>,
+    /// The nodes that hold the one being read, the innermost last.
+    parents: Vec<AnyNodeRef<'a>>,
+}
+
+impl<'a> SourceOrderVisitor<'a> for Walk<'a, '_, '_> {
+    fn enter_node(&mut self, node: AnyNodeRef<'a>) -> TraversalSignal {
+        self.parents.push(node);
+        TraversalSignal::Traverse
+    }
+
+    fn leave_node(&mut self, _node: AnyNodeRef<'a>) {
+        self.parents.pop();
+    }
+
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        if let Stmt::Match(switch) = stmt {
+            let place = (self.module.id, self.module.node);
+            self.found.switches.matched(switch, self.function(), place, self.resolver);
+        }
+        let holder = match stmt {
+            Stmt::ImportFrom(import) if self.module.package => {
+                self.found.seen.export(self.resolver.imported(import));
+                return;
+            }
+            Stmt::Import(_) | Stmt::ImportFrom(_) => return,
+            Stmt::ClassDef(class) => {
+                let item = self.resolver.defined(class.name.start());
+                if let Some(item) = item {
+                    self.found.classes.push(Class::new(class, item, self.module.id, self.resolver));
+                    self.found.overrides.class(class, item, self.module.id, self.resolver);
+                }
+                item
+            }
+            Stmt::FunctionDef(function) => {
+                let item = self.resolver.defined(function.name.start());
+                if let Some(item) = item {
+                    if let Some(candidate) =
+                        wrappers::candidate(function, item, self.module.items, self.resolver)
+                    {
+                        self.found.candidates.push((item, candidate));
+                    }
+                    let at = (self.module.id, self.module.node);
+                    self.found.seen.signature(function, item, at, self.resolver);
+                }
+                item
+            }
+            Stmt::Assign(assign) if self.outside_functions() => {
+                let item = assign.targets.iter().find_map(|target| self.bound(target));
+                if let (Some(item), Expr::Lambda(lambda)) = (item, &*assign.value)
+                    && let Some(candidate) =
+                        wrappers::lambda(lambda, item, self.module.items, self.resolver)
+                {
+                    self.found.candidates.push((item, candidate));
+                }
+                item
+            }
+            Stmt::AnnAssign(assign) if self.outside_functions() => self.bound(&assign.target),
+            _ => None,
+        };
+        let receiver = self.receiver_in(stmt, holder);
+        let outer = (self.holder, self.receiver);
+        self.holder = holder.or(outer.0);
+        self.receiver = receiver;
+        source_order::walk_stmt(self, stmt);
+        (self.holder, self.receiver) = outer;
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        let place = (self.module.id, self.module.node);
+        let test = (expr, self.condition(expr));
+        self.found.switches.test(test, self.function(), place, self.resolver);
+        match expr {
+            Expr::Name(name) if name.ctx != ExprContext::Store => self.refer(expr),
+            Expr::Attribute(_) => self.refer(expr),
+            Expr::Call(call) => {
+                let (receiver, resolver) = (self.receiver, self.resolver);
+                let class = |x: &Expr| match (x, receiver) {
+                    (Expr::Name(name), Some((own, class))) if name.id.as_str() == own => {
+                        Some(class)
+                    }
+                    _ => resolver.class_of(x),
+                };
+                self.found.seen.probe(call, class, place, resolver);
+            }
+            Expr::StringLiteral(string) => {
+                if let Some((annotation, model)) = self.resolver.annotation(string) {
+                    let resolver = self.resolver.within(&model);
+                    let mut walk = Walk {
+                        resolver: &resolver,
+                        module: self.module,
+                        found: &mut *self.found,
+                        holder: self.holder,
+                        receiver: self.receiver,
+                        parents: Vec::new(),
+                    };
+                    walk.visit_expr(&annotation);
+                    return;
+                }
+            }
+            _ => {}
+        }
+        source_order::walk_expr(self, expr);
+    }
+}
+
+impl<'a> Walk<'a, '_, '_> {
+    /// The receiver of the code in `stmt`, whose item is `holder`. In a
+    /// method, ty's type of `self` is one of its class's instances.
+    fn receiver_in(&mut self, stmt: &'a Stmt, holder: Option<ItemId>) -> Option<(&'a str, ItemId)> {
+        match stmt {
+            Stmt::FunctionDef(function) => {
+                match holder.map(|item| self.module.items[item.index()].parent) {
+                    Some(Some(class)) => {
+                        let first = receiver(function)?;
+                        if let Some(ty) = self.resolver.type_of(first) {
+                            self.found.instances.note(class, ty);
+                        }
+                        Some((first.name.as_str(), class))
+                    }
+                    Some(None) => None,
+                    // A function in a function sees the receiver of the one it is in.
+                    None => self.receiver,
+                }
+            }
+            Stmt::ClassDef(_) => None,
+            _ => self.receiver,
+        }
+    }
+
+    fn refer(&mut self, expr: &Expr) {
+        let items = self.resolver.items(expr);
+        if items.is_empty() {
+            self.found.seen.unresolved(expr, &self.parents, self.resolver);
+        }
+        for item in items {
+            let reference = Reference {
+                file: self.module.id,
+                line: self.resolver.line(expr),
+                from: self.module.node,
+                holder: self.holder,
+                item,
+                copies: self.copies(expr, item),
+            };
+            let kind = self.module.items[item.index()].kind;
+            if kind == ItemKind::Type {
+                self.instance(item, expr);
+            }
+            let site = (reference.file, reference.line);
+            self.found.seen.reference((item, kind), expr, &self.parents, self.resolver, site);
+            self.found.references.push(reference);
+        }
+    }
+
+    /// Notes what ty says an instance of `class` is, if `expr`, which names
+    /// it, is an annotation or is called.
+    fn instance(&mut self, class: ItemId, expr: &Expr) {
+        let call = called(expr, &self.parents);
+        let types =
+            [self.resolver.type_of(expr), call.and_then(|call| self.resolver.type_of(call))];
+        for ty in types.into_iter().flatten() {
+            self.found.instances.note(class, ty);
+        }
+    }
+
+    /// Whether the code at `expr`, which names `item`, only reads a value
+    /// that can not change: the attribute's, or what calling the method
+    /// hands out. It must not write it; it may take a copy.
+    fn copies(&self, expr: &Expr, item: ItemId) -> bool {
+        let item = &self.module.items[item.index()];
+        let writes =
+            matches!(expr, Expr::Attribute(attribute) if attribute.ctx != ExprContext::Load);
+        if writes || item.parent.is_none() {
+            return false;
+        }
+        let mut above = self.parents.len();
+        let mut held = ExprRef::from(expr);
+        if item.kind == ItemKind::Function
+            && let Some(call) = called(expr, &self.parents)
+        {
+            held = ExprRef::Call(call);
+            above -= 1;
+        }
+        let parent = |up: usize| above.checked_sub(up).map(|at| self.parents[at]);
+        let copied = match parent(1) {
+            Some(AnyNodeRef::ExprAttribute(attribute)) => {
+                attribute.attr.as_str() == "copy" && attribute.value.range() == held.range()
+            }
+            Some(AnyNodeRef::Arguments(_)) => matches!(parent(2),
+                Some(AnyNodeRef::ExprCall(call)) if copies_its_argument(call, held.range())),
+            _ => false,
+        };
+        copied || self.resolver.immutable(held)
+    }
+
+    /// Where the condition that holds `expr` starts: `and` and `or` join
+    /// tests into one.
+    fn condition(&self, expr: &Expr) -> TextSize {
+        let mut start = expr.start();
+        for parent in self.parents.iter().rev() {
+            let AnyNodeRef::ExprBoolOp(joined) = parent else { break };
+            start = joined.start();
+        }
+        start
+    }
+
+    /// The function whose code is being read.
+    fn function(&self) -> Option<ItemId> {
+        self.holder.filter(|holder| self.module.items[holder.index()].kind == ItemKind::Function)
+    }
+
+    /// Whether the code being read is a module's or a class body's.
+    fn outside_functions(&self) -> bool {
+        self.holder.is_none_or(|holder| self.module.items[holder.index()].kind == ItemKind::Type)
+    }
+
+    /// The first item that an assignment to `target` binds, if it binds
+    /// one: `__le__ = less = less` binds `less`.
+    fn bound(&self, target: &Expr) -> Option<ItemId> {
+        match target {
+            Expr::Name(name) => self.resolver.defined(name.start()),
+            Expr::Tuple(tuple) => tuple.elts.iter().find_map(|element| self.bound(element)),
+            _ => None,
+        }
+    }
+}
+
+/// Whether `call` takes a copy of its one argument, at `argument`:
+/// `tuple(queue.items)`, `copy.deepcopy(queue.items)`.
+fn copies_its_argument(call: &ExprCall, argument: TextRange) -> bool {
+    let function = match &*call.func {
+        Expr::Name(name) => name.id.as_str(),
+        Expr::Attribute(attribute) => attribute.attr.as_str(),
+        _ => return false,
+    };
+    matches!(&call.arguments.args[..], [only] if only.range() == argument)
+        && call.arguments.keywords.is_empty()
+        && COPIES.contains(&function)
+}

@@ -1,0 +1,57 @@
+[package]
+name = "deslopy"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "An opinionated linter for Python code structure: deep modules, narrow interfaces."
+license = "MIT"
+repository = "https://github.com/PSilvestre/deslopy"
+
+[dependencies]
+# Reading a Python project the way ty reads it: its files, parsed, with types inferred. These
+# internal crates of ruff and ty change often; upgrade them together, and salsa with them.
+ruff_db = { version = "=0.0.23", features = ["os"] }
+ruff_python_ast = "=0.0.23"
+ruff_source_file = "=0.0.23"
+ruff_text_size = "=0.0.23"
+ty_module_resolver = "=0.0.23"
+ty_python_core = "=0.0.23"
+ty_python_semantic = "=0.0.23"
+ty_vendored = { version = "=0.0.23", features = ["deflate"] }
+# ty 0.0.23 does not build with salsa 0.28.6; Cargo.lock pins its macro crates too.
+salsa = { version = "=0.28.5", default-features = false, features = ["macros"] }
+# Writes diagnostics as JSON and SARIF.
+serde_json = "1.0.154"
+# Reads the lint levels in `pyproject.toml`; ty's crates build it already.
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
+pulldown-cmark = { version = "0.13.6", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "warn"
+
+# pedantic, minus the lints that ask for docs or attributes on everything (the same allows as uv).
+# cognitive_complexity is a nursery lint: on here, so clippy.toml's threshold gates complex functions.
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cognitive_complexity = "warn"
+dbg_macro = "warn"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+too_many_lines = "allow"
+
+# A small, fast binary.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# For runs on real projects while you edit: without LTO, a change builds in seconds, not minutes.
+# The binary runs about 20% slower than a release binary.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16

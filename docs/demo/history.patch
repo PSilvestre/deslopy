@@ -1,0 +1,58 @@
+sandbox.sh commits the demo project less this patch, then the patch, so that the history has
+growth to count: a kind of delivery, a receipt and a sender.
+
+diff --git a/src/orders/delivery.py b/src/orders/delivery.py
+index dccf4d2..693ae52 100644
+--- a/src/orders/delivery.py
++++ b/src/orders/delivery.py
+@@ -4,3 +4,4 @@ from enum import Enum
+ class Delivery(Enum):
+     STANDARD = "standard"
+     EXPRESS = "express"
++    PICKUP = "pickup"
+diff --git a/src/orders/pricing.py b/src/orders/pricing.py
+index fd2a470..7372727 100644
+--- a/src/orders/pricing.py
++++ b/src/orders/pricing.py
+@@ -16,4 +16,6 @@ def total(cart: Cart, coupon: str) -> int:
+ def shipping_fee(delivery: Delivery) -> int:
+     if delivery is Delivery.EXPRESS:
+         return 9
++    if delivery is Delivery.PICKUP:
++        return 0
+     return 4
+diff --git a/src/orders/receipts.py b/src/orders/receipts.py
+index b10911a..c546ead 100644
+--- a/src/orders/receipts.py
++++ b/src/orders/receipts.py
+@@ -15,3 +15,7 @@ class SmsReceipt(Receipt):
+     def text(self) -> str:
+         return f"PAID {self.amount}"
+ 
++
++class PostReceipt(Receipt):
++    def text(self) -> str:
++        return f"Paid {self.amount}\n\nThank you."
+diff --git a/src/orders/senders.py b/src/orders/senders.py
+index 468b241..9aa5c1e 100644
+--- a/src/orders/senders.py
++++ b/src/orders/senders.py
+@@ -12,3 +12,7 @@ class SmsSender(Sender):
+     def send(self, to: str, text: str) -> str:
+         return f"sms {to}: {text[:160]}"
+ 
++
++class PostSender(Sender):
++    def send(self, to: str, text: str) -> str:
++        return f"post {to}: {text}"
+diff --git a/src/orders/shipping/__init__.py b/src/orders/shipping/__init__.py
+index 261236a..f7bb73f 100644
+--- a/src/orders/shipping/__init__.py
++++ b/src/orders/shipping/__init__.py
+@@ -12,4 +12,6 @@ class Warehouse:
+     def days(self, delivery: Delivery) -> int:
+         if delivery is Delivery.EXPRESS:
+             return 1
++        if delivery is Delivery.PICKUP:
++            return 0
+         return 3

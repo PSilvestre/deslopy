@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 938 522" width="938" height="522" role="img" aria-label="module-cycle: pricing.total asks discounts.value for the coupon, and discounts imports pricing back for gross; after, pricing hands discounts the gross amount, and discounts imports nothing">
+  <style>
+    text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; font-size: 12px; fill: #24292f; }
+    .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 15px; font-weight: 600; }
+    .label { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; }
+    .file { fill: #57606a; }
+    .card { fill: #ffffff; stroke: #d0d7de; }
+    .head { fill: #f6f8fa; }
+    .bad { fill: #ffebe9; } .badbar { fill: #cf222e; } .badtext { fill: #cf222e; }
+    .good { fill: #dafbe1; } .goodbar { fill: #1a7f37; } .goodtext { fill: #1a7f37; }
+    .arrow-bad { stroke: #cf222e; stroke-width: 1.6; fill: none; }
+    .arrow-good { stroke: #1a7f37; stroke-width: 1.6; fill: none; }
+    .tip-bad { fill: #cf222e; } .tip-good { fill: #1a7f37; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #e6edf3; }
+      .file { fill: #8d96a0; }
+      .card { fill: #0d1117; stroke: #30363d; }
+      .head { fill: #161b22; }
+      .bad { fill: #3c1618; } .badbar, .tip-bad { fill: #f85149; } .badtext { fill: #ff7b72; }
+      .good { fill: #12261e; } .goodbar, .tip-good { fill: #3fb950; } .goodtext { fill: #56d364; }
+      .arrow-bad { stroke: #f85149; } .arrow-good { stroke: #3fb950; }
+    }
+  </style>
+  <defs>
+    <marker id="bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="tip-bad"/></marker>
+    <marker id="good" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="tip-good"/></marker>
+  </defs>
+  <text class="title" x="16" y="28">module-cycle: pricing and discounts use each other</text>
+  <text class="label" x="16" y="60"><tspan class="badtext" font-weight="600">Before</tspan>  pricing asks discounts for the coupon; discounts asks pricing for the gross price</text>
+  <rect class="card" x="16" y="72" width="421.0" height="190" rx="6"/>
+  <path class="head" d="M16.5,98 V78 q0,-5.5 5.5,-5.5 H431.0 q5.5,0 5.5,5.5 V98 z"/>
+  <text class="file" x="28" y="89">pricing.py</text>
+  <text x="28" y="117.5" xml:space="preserve">from orders import discounts</text>
+  <text x="28" y="136.5" xml:space="preserve"></text>
+  <text x="28" y="155.5" xml:space="preserve">def gross(net: int) -&gt; int:</text>
+  <text x="28" y="174.5" xml:space="preserve">    return net + net * VAT // 100</text>
+  <text x="28" y="193.5" xml:space="preserve"></text>
+  <text x="28" y="212.5" xml:space="preserve">def total(cart: Cart, coupon: str) -&gt; int:</text>
+  <rect class="bad" x="17" y="218.0" width="419.0" height="19"/>
+  <rect class="badbar" x="17" y="218.0" width="3" height="19"/>
+  <text x="28" y="231.5" xml:space="preserve">    off = discounts.value(coupon, cart)</text>
+  <text x="28" y="250.5" xml:space="preserve">    return gross(cart.total()) - off</text>
+  <rect class="card" x="501.0" y="72" width="421.0" height="133" rx="6"/>
+  <path class="head" d="M501.5,98 V78 q0,-5.5 5.5,-5.5 H916.0 q5.5,0 5.5,5.5 V98 z"/>
+  <text class="file" x="513.0" y="89">discounts.py</text>
+  <rect class="bad" x="502.0" y="104.0" width="419.0" height="19"/>
+  <rect class="badbar" x="502.0" y="104.0" width="3" height="19"/>
+  <text x="513.0" y="117.5" xml:space="preserve">from orders import pricing</text>
+  <text x="513.0" y="136.5" xml:space="preserve"></text>
+  <text x="513.0" y="155.5" xml:space="preserve">def value(coupon: str, cart: Cart) -&gt; int:</text>
+  <text x="513.0" y="174.5" xml:space="preserve">    percent = COUPONS.get(coupon, 0)</text>
+  <rect class="bad" x="502.0" y="180.0" width="419.0" height="19"/>
+  <rect class="badbar" x="502.0" y="180.0" width="3" height="19"/>
+  <text x="513.0" y="193.5" xml:space="preserve">    return pricing.gross(cart.total()) * percent // 100</text>
+  <path class="arrow-bad" d="M437.0,227.5 C467.5,227.5 467.5,151.5 498.0,151.5" marker-end="url(#bad)"/>
+  <path class="arrow-bad" d="M501.0,189.5 C470.5,189.5 470.5,151.5 440.0,151.5" marker-end="url(#bad)"/>
+  <text class="label" x="16" y="298"><tspan class="goodtext" font-weight="600">After</tspan>  pricing hands discounts the gross amount; discounts imports nothing</text>
+  <rect class="card" x="16" y="310" width="421.0" height="190" rx="6"/>
+  <path class="head" d="M16.5,336 V316 q0,-5.5 5.5,-5.5 H431.0 q5.5,0 5.5,5.5 V336 z"/>
+  <text class="file" x="28" y="327">pricing.py</text>
+  <text x="28" y="355.5" xml:space="preserve">from orders import discounts</text>
+  <text x="28" y="374.5" xml:space="preserve"></text>
+  <text x="28" y="393.5" xml:space="preserve">def gross(net: int) -&gt; int:</text>
+  <text x="28" y="412.5" xml:space="preserve">    return net + net * VAT // 100</text>
+  <text x="28" y="431.5" xml:space="preserve"></text>
+  <text x="28" y="450.5" xml:space="preserve">def total(cart: Cart, coupon: str) -&gt; int:</text>
+  <rect class="good" x="17" y="456.0" width="419.0" height="19"/>
+  <rect class="goodbar" x="17" y="456.0" width="3" height="19"/>
+  <text x="28" y="469.5" xml:space="preserve">    amount = gross(cart.total())</text>
+  <rect class="good" x="17" y="475.0" width="419.0" height="19"/>
+  <rect class="goodbar" x="17" y="475.0" width="3" height="19"/>
+  <text x="28" y="488.5" xml:space="preserve">    return amount - discounts.value(coupon, amount)</text>
+  <rect class="card" x="501.0" y="310" width="421.0" height="76" rx="6"/>
+  <path class="head" d="M501.5,336 V316 q0,-5.5 5.5,-5.5 H916.0 q5.5,0 5.5,5.5 V336 z"/>
+  <text class="file" x="513.0" y="327">discounts.py</text>
+  <rect class="good" x="502.0" y="342.0" width="419.0" height="19"/>
+  <rect class="goodbar" x="502.0" y="342.0" width="3" height="19"/>
+  <text x="513.0" y="355.5" xml:space="preserve">def value(coupon: str, gross: int) -&gt; int:</text>
+  <rect class="good" x="502.0" y="361.0" width="419.0" height="19"/>
+  <rect class="goodbar" x="502.0" y="361.0" width="3" height="19"/>
+  <text x="513.0" y="374.5" xml:space="preserve">    return gross * COUPONS.get(coupon, 0) // 100</text>
+  <path class="arrow-good" d="M437.0,484.5 C467.5,484.5 467.5,351.5 498.0,351.5" marker-end="url(#good)"/>
+</svg>

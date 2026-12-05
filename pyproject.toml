@@ -1,0 +1,28 @@
+# The PyPI package: the binary in a wheel, built by maturin. Cargo.toml has the version.
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "deslopy"
+description = "An opinionated linter for Python code structure: deep modules, narrow interfaces."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["linter", "architecture", "modules", "static-analysis"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Software Development :: Quality Assurance",
+]
+dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/PSilvestre/deslopy"
+
+[tool.maturin]
+bindings = "bin"
+locked = true

@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 866 522" width="866" height="522" role="img" aria-label="field-leak: pay checks and clears cart.items itself; after, it asks the cart whether it is empty, and tells it to clear, and only Cart works on its list">
+  <style>
+    text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; font-size: 12px; fill: #24292f; }
+    .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 15px; font-weight: 600; }
+    .label { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; }
+    .file { fill: #57606a; }
+    .card { fill: #ffffff; stroke: #d0d7de; }
+    .head { fill: #f6f8fa; }
+    .bad { fill: #ffebe9; } .badbar { fill: #cf222e; } .badtext { fill: #cf222e; }
+    .good { fill: #dafbe1; } .goodbar { fill: #1a7f37; } .goodtext { fill: #1a7f37; }
+    .arrow-bad { stroke: #cf222e; stroke-width: 1.6; fill: none; }
+    .arrow-good { stroke: #1a7f37; stroke-width: 1.6; fill: none; }
+    .tip-bad { fill: #cf222e; } .tip-good { fill: #1a7f37; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #e6edf3; }
+      .file { fill: #8d96a0; }
+      .card { fill: #0d1117; stroke: #30363d; }
+      .head { fill: #161b22; }
+      .bad { fill: #3c1618; } .badbar, .tip-bad { fill: #f85149; } .badtext { fill: #ff7b72; }
+      .good { fill: #12261e; } .goodbar, .tip-good { fill: #3fb950; } .goodtext { fill: #56d364; }
+      .arrow-bad { stroke: #f85149; } .arrow-good { stroke: #3fb950; }
+    }
+  </style>
+  <defs>
+    <marker id="bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="tip-bad"/></marker>
+    <marker id="good" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="tip-good"/></marker>
+  </defs>
+  <text class="title" x="16" y="28">field-leak: checkout works on the list inside Cart</text>
+  <text class="label" x="16" y="60"><tspan class="badtext" font-weight="600">Before</tspan>  pay reads and clears the list that Cart&#x27;s own methods rely on</text>
+  <rect class="card" x="16" y="72" width="385.0" height="190" rx="6"/>
+  <path class="head" d="M16.5,98 V78 q0,-5.5 5.5,-5.5 H395.0 q5.5,0 5.5,5.5 V98 z"/>
+  <text class="file" x="28" y="89">checkout.py</text>
+  <text x="28" y="117.5" xml:space="preserve">def pay(cart: Cart, gateway: Gateway, ...) -&gt; int:</text>
+  <rect class="bad" x="17" y="123.0" width="383.0" height="19"/>
+  <rect class="badbar" x="17" y="123.0" width="3" height="19"/>
+  <text x="28" y="136.5" xml:space="preserve">    if not cart.items:</text>
+  <text x="28" y="155.5" xml:space="preserve">        return 0</text>
+  <text x="28" y="174.5" xml:space="preserve">    amount = ...</text>
+  <text x="28" y="193.5" xml:space="preserve">    if not dry_run:</text>
+  <text x="28" y="212.5" xml:space="preserve">        gateway.charge(amount)</text>
+  <rect class="bad" x="17" y="218.0" width="383.0" height="19"/>
+  <rect class="badbar" x="17" y="218.0" width="3" height="19"/>
+  <text x="28" y="231.5" xml:space="preserve">        cart.items.clear()</text>
+  <text x="28" y="250.5" xml:space="preserve">    return amount</text>
+  <rect class="card" x="465.0" y="72" width="385.0" height="171" rx="6"/>
+  <path class="head" d="M465.5,98 V78 q0,-5.5 5.5,-5.5 H844.0 q5.5,0 5.5,5.5 V98 z"/>
+  <text class="file" x="477.0" y="89">cart.py</text>
+  <text x="477.0" y="117.5" xml:space="preserve">class Cart:</text>
+  <text x="477.0" y="136.5" xml:space="preserve">    def __init__(self) -&gt; None:</text>
+  <rect class="bad" x="466.0" y="142.0" width="383.0" height="19"/>
+  <rect class="badbar" x="466.0" y="142.0" width="3" height="19"/>
+  <text x="477.0" y="155.5" xml:space="preserve">        self.items = []</text>
+  <text x="477.0" y="174.5" xml:space="preserve">        self._discount = 0</text>
+  <text x="477.0" y="193.5" xml:space="preserve"></text>
+  <text x="477.0" y="212.5" xml:space="preserve">    def total(self) -&gt; int:</text>
+  <text x="477.0" y="231.5" xml:space="preserve">        return sum(p for _, p in self.items) - ...</text>
+  <path class="arrow-bad" d="M401.0,132.5 C431.5,132.5 431.5,151.5 462.0,151.5" marker-end="url(#bad)"/>
+  <path class="arrow-bad" d="M401.0,227.5 C431.5,227.5 431.5,151.5 462.0,151.5" marker-end="url(#bad)"/>
+  <text class="label" x="16" y="298"><tspan class="goodtext" font-weight="600">After</tspan>  pay asks the cart; only Cart works on its list</text>
+  <rect class="card" x="16" y="310" width="385.0" height="190" rx="6"/>
+  <path class="head" d="M16.5,336 V316 q0,-5.5 5.5,-5.5 H395.0 q5.5,0 5.5,5.5 V336 z"/>
+  <text class="file" x="28" y="327">checkout.py</text>
+  <text x="28" y="355.5" xml:space="preserve">def pay(cart: Cart, gateway: Gateway, ...) -&gt; int:</text>
+  <rect class="good" x="17" y="361.0" width="383.0" height="19"/>
+  <rect class="goodbar" x="17" y="361.0" width="3" height="19"/>
+  <text x="28" y="374.5" xml:space="preserve">    if cart.is_empty():</text>
+  <text x="28" y="393.5" xml:space="preserve">        return 0</text>
+  <text x="28" y="412.5" xml:space="preserve">    amount = ...</text>
+  <text x="28" y="431.5" xml:space="preserve">    if not dry_run:</text>
+  <text x="28" y="450.5" xml:space="preserve">        gateway.charge(amount)</text>
+  <rect class="good" x="17" y="456.0" width="383.0" height="19"/>
+  <rect class="goodbar" x="17" y="456.0" width="3" height="19"/>
+  <text x="28" y="469.5" xml:space="preserve">        cart.clear()</text>
+  <text x="28" y="488.5" xml:space="preserve">    return amount</text>
+  <rect class="card" x="465.0" y="310" width="385.0" height="190" rx="6"/>
+  <path class="head" d="M465.5,336 V316 q0,-5.5 5.5,-5.5 H844.0 q5.5,0 5.5,5.5 V336 z"/>
+  <text class="file" x="477.0" y="327">cart.py</text>
+  <text x="477.0" y="355.5" xml:space="preserve">class Cart:</text>
+  <text x="477.0" y="374.5" xml:space="preserve">    ...</text>
+  <text x="477.0" y="393.5" xml:space="preserve"></text>
+  <rect class="good" x="466.0" y="399.0" width="383.0" height="19"/>
+  <rect class="goodbar" x="466.0" y="399.0" width="3" height="19"/>
+  <text x="477.0" y="412.5" xml:space="preserve">    def is_empty(self) -&gt; bool:</text>
+  <rect class="good" x="466.0" y="418.0" width="383.0" height="19"/>
+  <rect class="goodbar" x="466.0" y="418.0" width="3" height="19"/>
+  <text x="477.0" y="431.5" xml:space="preserve">        return not self.items</text>
+  <text x="477.0" y="450.5" xml:space="preserve"></text>
+  <rect class="good" x="466.0" y="456.0" width="383.0" height="19"/>
+  <rect class="goodbar" x="466.0" y="456.0" width="3" height="19"/>
+  <text x="477.0" y="469.5" xml:space="preserve">    def clear(self) -&gt; None:</text>
+  <rect class="good" x="466.0" y="475.0" width="383.0" height="19"/>
+  <rect class="goodbar" x="466.0" y="475.0" width="3" height="19"/>
+  <text x="477.0" y="488.5" xml:space="preserve">        self.items.clear()</text>
+  <path class="arrow-good" d="M401.0,370.5 C431.5,370.5 431.5,408.5 462.0,408.5" marker-end="url(#good)"/>
+  <path class="arrow-good" d="M401.0,465.5 C431.5,465.5 431.5,465.5 462.0,465.5" marker-end="url(#good)"/>
+</svg>

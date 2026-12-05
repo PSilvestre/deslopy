@@ -1,0 +1,294 @@
+# Lints
+
+What each lint finds, and what it misses. The [README](../README.md#lints) gives the default
+level of each.
+
+## Limits
+
+A project sets each limit in its `pyproject.toml`, under `[tool.deslopy.limits]`:
+
+```toml
+[tool.deslopy.limits]
+held-in-mind = 7
+wall-of-text.paragraph-words = 100
+```
+
+| Limit | Default | What it is |
+| --- | --- | --- |
+| `held-in-mind` | 5 | What a reader holds in mind at once, from 3 to 9. Notes and pictures list no more. |
+| `shown` | 5 | The findings that a report shows, those that matter most first. |
+| `wide-directory.members` | 15 | The most files and directories in one directory. |
+| `long-file.lines` | 2000 | The most lines in one file. |
+| `shallow-module.break-even` | 1 | How many times what a package shows it must hide. |
+| `wide-class.attributes` | 15 | The most attributes that `__init__` sets up. |
+| `copied-override.statements` | 3 | The fewest statements that two overrides repeat, to be a copy. |
+| `repeated-switch.functions` | 2 | The fewest functions that switch on the same kinds. The methods of one class, and the functions of the module that defines the kinds, count once. |
+| `repeated-switch.coverage` | 50 | The share of an enum's members, in percent, that a switch tests at least. |
+| `repeated-switch.classes` | 3 | The fewest classes that a switch on types tests. |
+| `repeated-switch.values` | 2 | The fewest enum members or strings that a switch tests. |
+| `parallel-hierarchy.pairs` | 3 | The fewest kinds that two hierarchies share, to be parallel. |
+| `history.months` | 12 | How far back, from the last commit, the history counts changes. |
+| `wall-of-text.paragraph-words` | 80 | The most words in a paragraph. |
+| `wall-of-text.paragraph-sentences` | 6 | The most sentences in a paragraph. |
+| `wall-of-text.stretch-words` | 200 | The most words with nothing to scan between them. |
+| `wall-of-text.short-item-words` | 25 | The most words in a list item that a reader scans. |
+| `wall-of-text.item-sentences` | 3 | The sentences that make a list item a paragraph. |
+| `wall-of-text.long-items` | 3 | The items that are paragraphs that make a list of paragraphs. |
+| `wall-of-text.cell-words` | 40 | The most words in a table cell. |
+| `wall-of-text.cell-sentences` | 2 | The most sentences in a table cell. |
+| `wall-of-text.heading-commas` | 3 | The commas outside parentheses that make a heading a list. |
+
+Five in mind is between Miller's seven, plus or minus two (1956), and the four chunks that later
+work finds (Cowan, 2001).
+
+## Scope
+
+`deslopy pkg.mod` reports what the package or module holds: a class, an interface or a switch
+written in it, a circle or a directory inside it. The code outside it still counts as a user,
+but the sites in the scope come first. What a finding needs of its own, as the one
+implementation of an interface or each switch of a repeated switch, must be in the scope too.
+
+## How deslopy reads Python
+
+ty parses each file, resolves each name to its definition, and infers types. deslopy turns that
+into a model of packages, modules, things and references, and deslop-please's rules read it.
+
+- A package is a top-level import name, below the project's root or a `src` directory. Its modules
+  are its subpackages and files.
+- A thing is a class with its methods and attributes, a function, or a module variable. An
+  attribute is a name that a class body assigns, or a method assigns on `self`. A subclass has the
+  attributes of its bases.
+- A reference is a name or an attribute that ty resolves, through imports and aliases. String
+  annotations and `TYPE_CHECKING` imports count. `import` statements do not.
+- Reading an immutable value leaks nothing: a number, a string, `None`, a function, an enum member,
+  a frozen dataclass, a named tuple, a tuple or a frozenset of these, or a copy (`.copy()`,
+  `list(x)`). A write, or any use of a value that can change, leaks the attribute.
+- Subclasses are insiders of their bases. Dunder and `@override` methods are not part of an
+  interface.
+- Forwarders and accessors, properties and lambdas included, add nothing. deslopy sees through
+  them.
+- Test code (`tests`, `test_*`, `*_test`, `conftest`) has no things and uses nothing. The layout
+  lints count it.
+
+## History
+
+deslopy ranks the findings of each lint by the commits of the last `history.months` that changed
+their code. For `repeated-switch`, it also counts the commits that add a kind and those that add
+switch code, and says which grows. A fix adds commits too, so:
+
+- The history makes no finding. It weighs the findings that the code shows.
+- It counts growth, not change. A moved class is not a new kind, and a moved switch adds nothing.
+- A switch that ends in `assert_never` is the fix for growing switches, and is not reported.
+
+## module-cycle
+
+Sibling modules that use each other in a circle.
+
+## tangle
+
+Things that know each other in a circle, across modules or more than `held-in-mind` of them.
+
+## field-leak
+
+Code outside a class that works on an attribute the class guards. A class guards the attributes
+that a method of its own uses, when it keeps one of its attributes to itself.
+
+- An attribute that only construction sets and no method uses is the class's interface: the
+  collaborators that a context object hands out. A property of a frozen class uses nothing that
+  can change, so a frozen record with derived properties guards none of its fields.
+- A method that calls along two attributes, `self.shared.pool.take()`, reaches into another
+  object. It is a use of that object's attribute, not a forwarder.
+- Compiled types such as `torch.dtype` have no source that shows them immutable. List them in
+  `immutable` under `[tool.deslopy]`, as `package.Class`, with handles that their users act
+  through, such as a CUDA stream. A class matches by its name and the package that defines it.
+  The list replaces the default: `numpy.dtype`, `torch.cuda.Event`, `torch.cuda.Stream`,
+  `torch.device`, `torch.dtype`.
+- Where ty knows a receiver only in part, as `Unknown | Queue`, a read counts by the part that it
+  knows.
+- Attributes that code makes at run time (`setattr`, `__getattr__`) are not seen.
+
+## shallow-module
+
+A package that shows more than `held-in-mind` functions and hides no more than it shows.
+
+## wide-directory and long-file
+
+A directory of more than 15 Python files and directories, and a file of more than 2,000 lines.
+Test code counts.
+
+## compat-shim
+
+Code kept for old callers:
+
+- a comment says deprecated, legacy, shim or backward compatibility;
+- it warns with `DeprecationWarning`;
+- or `@deprecated` marks it.
+
+It reads comments, so it can be wrong: "legacy" can be another project's word. Allow those.
+
+## over-validation
+
+A check for what the project always has:
+
+- a parameter that lets in `None`, which no call in the project passes;
+- `hasattr`, or `getattr` with a default, on a class of the project, which says itself what it
+  has;
+- a guard against `ImportError` of a module that `[project] dependencies` requires.
+
+What it misses:
+
+- It counts only the calls that ty resolves, outside tests.
+- It does not report a function that code hands around, that a decorator wraps, or that a
+  method of the same name can stand in for.
+- It does not report a package's interface, which is what its `__init__` imports. Callers
+  outside the project can pass None to it.
+- It does not read `hasattr` on a `Protocol`, on a class with `__getattr__`, or on a class with a
+  base outside the project.
+- An import guard is reported when all that it imports comes from distributions that
+  `[project] dependencies` requires on all platforms. The environment's `RECORD` files give
+  their modules, as `pyyaml` holds `yaml`.
+- A guard of the project's own module is not reported: that module can import an extra.
+
+## comment-noise
+
+A comment that does not say what the code means:
+
+- a label in parentheses that no source defines: `(S7)`, `(design.md §4)`;
+- decision history: `decided by the user`, `(Ana, 2026-11-13`;
+- a comment that only names the line under it.
+
+It reads comments, so it can be wrong: `(S3)` can be the storage service. Allow those.
+
+## lone-interface
+
+An abstract class or a `Protocol` that one class of the project implements. It warns, because an
+interface can be an extension point that nothing uses yet.
+
+- It finds a protocol's implementers with ty: classes whose instances ty finds assignable to the
+  protocol, and that define one of its members.
+- A protocol that no class of the project implements describes code outside it, and is not
+  reported.
+- A seam is not reported: an interface whose implementation's module uses, at some remove, a
+  module that names the interface. That module cannot import the implementation in its place
+  without a circle, so the interface keeps a lower layer from knowing a higher one.
+
+## temporal-interface
+
+A class whose public method fails until another public method sets an attribute, or once it
+has. Its callers must call them in an order.
+
+- It reads attributes that `__init__` sets to `None`, and methods that `raise` or `assert` on
+  them. A flag such as `self.started = False` is not read.
+- Private and dunder methods, a method that `__init__` calls, and a method that calls the setter
+  itself make no order.
+- An attribute that a method sets back to `None` is a phase. A method that fails once it is set
+  works again after the reset, so it makes no order.
+- Overrides of a base class's methods are hooks: the base's caller calls them in its own order. A
+  hook that fails until another hook sets the attribute is not reported. An override is a
+  method that a base class of the project defines too, or that `@override` marks.
+
+## literal-flag
+
+A boolean parameter that the function branches on, which each call writes as `True` or `False`
+or leaves at its default:
+
+- one call that sets it is a bypass for that caller;
+- calls of both values are two functions in one;
+- no call that sets it leaves a branch that never runs.
+
+It reads the same calls as `over-validation`, with the same exceptions. A flag that the function
+only keeps or hands on is not reported. Tests are not read, so a flag that only tests set shows
+as one that no call sets.
+
+## wide-class
+
+A class whose `__init__` sets more than 15 attributes: three times what a reader holds in mind.
+The notes say how to group them. A method that uses more than `held-in-mind` of the attributes
+joins no group:
+
+```text
+error[wide-class]: `jobs.engine.Engine.__init__` sets 22 attributes: a reader cannot keep that many in mind
+  --> src/jobs/engine.py:2:1
+  = note: `retries`, `timeout`, `verbose`, `started`, `stopped` go together: `run` uses them and no other attribute
+  = note: `cache`, `cache_hits`, `cache_misses` go together: `forget`, `lookup` use them and no other attribute
+  = note: `queue`, `queue_limit`, `sent` go together: `push` uses them and no other attribute
+  = note: `log`, `errors` go together: `note` uses them and no other attribute
+  = note: `name`, `host`, `port`, `retries`, `timeout` and 3 more copy parameters of `__init__`: they can come as one settings object, such as a frozen dataclass
+  = note: give each group of attributes that go together a class of its own
+    │ def __init__(
+```
+
+It counts the attributes that `__init__`, and the methods that it calls, set on `self`. The
+fields of a dataclass are not counted: a dataclass is a record. Nor is an attribute that only
+`__init__` sets, to a function: a lambda, a method of the class, or a `cache`, `lru_cache` or
+`partial` of a function. It is a method that keeps what it found.
+
+## repeated-switch
+
+The same switch in two functions or more: `isinstance` over subclasses of one class, or tests
+of one enum's members or of the same strings. A new kind must be added to each switch. It warns,
+because the switch can be the simpler design.
+
+- A switch that ends in `assert_never` is exhaustive: a type checker finds each switch that a
+  new kind misses. It is not reported. A `match` that names each member today is reported: no
+  checker finds the member that it misses tomorrow.
+- A switch over an enum tests half of its members or more (`repeated-switch.coverage`). A test of
+  one or two members of many is a filter: a new member changes nothing in it.
+- The switches must be apart. The methods of one class are one place, and so are the functions
+  of the module that defines the kinds: a new kind is added next to them.
+- Switches over strings go together when they share two strings and test the same attribute.
+  `op.kind == "F"` and `job.mode == "F"` are other kinds. A switch on another value, such as a
+  local variable, joins the attribute with which it shares the most strings. It does not join
+  two attributes into one group.
+- A test with `!=`, `is not` or `not in` is a guard: it holds each kind that it does not name, a
+  new kind too. Tests that `and` or `or` join are one test, a filter.
+- It reads `isinstance`, comparisons and `match` in functions, not in module code.
+- A switch over classes that share no base class of the project is not reported.
+- The history finds the kinds and the tests of a switch in each commit's lines by their names,
+  without types: a test that writes a kind's name in an unusual way is missed. The commit in
+  which the kinds first come counts as none. Test files are not read.
+
+## copied-override
+
+Sibling classes whose overrides of one method repeat three statements or more, at the start or
+at the end. It warns.
+
+- It compares statements as written: the same statements with other names do not count.
+- It does not count what no Template Method takes in: a docstring, `pass`, an import, a `del`,
+  and the call of the method that it overrides, `super().bind(...)`.
+- It compares overrides in the direct subclasses of a class.
+
+## parallel-hierarchy
+
+Two classes whose subclasses come in pairs, one in each for each kind: `JsonReader` and
+`JsonWriter`, `CsvReader` and `CsvWriter`. Each new kind then needs a class in each hierarchy.
+It warns.
+
+- A subclass's kind is its name, less the last word that most classes of its hierarchy end with:
+  `Json`, less `Reader`. Classes of the same name in two hierarchies are a pair too.
+- The classes below the two must share at least three kinds, and most kinds of each.
+- Of two pairs of classes, one above the other, it reports the one that shares more kinds, or
+  the lower one if they share the same.
+- It reads only names. Pairs named in other ways are missed, and kinds that share a name by
+  chance are not told apart.
+- A pair whose classes' code names the other class does not count: a factory such as
+  `from_config(config: plan.Snapshot)` bridges it already.
+
+## wall-of-text
+
+Text in the README that a reader cannot scan. It warns of:
+
+- a paragraph of more than 80 words or 6 sentences;
+- a list with three items or more of 3 sentences or more;
+- more than 200 words with no heading, short list item, table, code or picture between them;
+- a table cell of more than 40 words or 2 sentences;
+- a heading that lists four things or more.
+
+What it misses:
+
+- It reads one README: the first of `.github/README.md`, `README.md` and `docs/README.md`. It
+  does not read other pages, or READMEs in other formats.
+- It counts words and sentences. It does not read what they say.
+
+The limits come from style guides (ASD-STE100, Google, Microsoft, digital.gov) and from the
+READMEs of 26 well-known projects, whose paragraphs hold 79 words at most.

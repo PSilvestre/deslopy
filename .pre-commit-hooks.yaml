@@ -1,0 +1,9 @@
+# For pre-commit and prek: `repo: https://github.com/PSilvestre/deslopy`, `id: deslopy`.
+# The hook builds deslopy from source, which needs Rust. It checks the whole project.
+- id: deslopy
+  name: deslopy
+  description: Check the structure of Python code. Deep modules, narrow interfaces.
+  entry: deslopy
+  language: python
+  pass_filenames: false
+  types: [python]

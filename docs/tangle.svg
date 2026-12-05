@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 953 446" width="953" height="446" role="img" aria-label="tangle: Warehouse.dispatch makes a Courier with itself, and the Courier reads the warehouse address back; after, the Warehouse gives the Courier its address, and the Courier no longer knows the Warehouse">
+  <style>
+    text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; font-size: 12px; fill: #24292f; }
+    .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 15px; font-weight: 600; }
+    .label { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; }
+    .file { fill: #57606a; }
+    .card { fill: #ffffff; stroke: #d0d7de; }
+    .head { fill: #f6f8fa; }
+    .bad { fill: #ffebe9; } .badbar { fill: #cf222e; } .badtext { fill: #cf222e; }
+    .good { fill: #dafbe1; } .goodbar { fill: #1a7f37; } .goodtext { fill: #1a7f37; }
+    .arrow-bad { stroke: #cf222e; stroke-width: 1.6; fill: none; }
+    .arrow-good { stroke: #1a7f37; stroke-width: 1.6; fill: none; }
+    .tip-bad { fill: #cf222e; } .tip-good { fill: #1a7f37; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #e6edf3; }
+      .file { fill: #8d96a0; }
+      .card { fill: #0d1117; stroke: #30363d; }
+      .head { fill: #161b22; }
+      .bad { fill: #3c1618; } .badbar, .tip-bad { fill: #f85149; } .badtext { fill: #ff7b72; }
+      .good { fill: #12261e; } .goodbar, .tip-good { fill: #3fb950; } .goodtext { fill: #56d364; }
+      .arrow-bad { stroke: #f85149; } .arrow-good { stroke: #3fb950; }
+    }
+  </style>
+  <defs>
+    <marker id="bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="tip-bad"/></marker>
+    <marker id="good" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="tip-good"/></marker>
+  </defs>
+  <text class="title" x="16" y="28">tangle: Warehouse and Courier know each other</text>
+  <text class="label" x="16" y="60"><tspan class="badtext" font-weight="600">Before</tspan>  the warehouse hands itself to the courier, which reads its address back</text>
+  <rect class="card" x="16" y="72" width="428.5" height="152" rx="6"/>
+  <path class="head" d="M16.5,98 V78 q0,-5.5 5.5,-5.5 H438.5 q5.5,0 5.5,5.5 V98 z"/>
+  <text class="file" x="28" y="89">shipping/__init__.py</text>
+  <text x="28" y="117.5" xml:space="preserve">class Warehouse:</text>
+  <text x="28" y="136.5" xml:space="preserve">    def __init__(self, address: str) -&gt; None:</text>
+  <text x="28" y="155.5" xml:space="preserve">        self.address = address</text>
+  <text x="28" y="174.5" xml:space="preserve"></text>
+  <text x="28" y="193.5" xml:space="preserve">    def dispatch(self, parcel: str) -&gt; str:</text>
+  <rect class="bad" x="17" y="199.0" width="426.5" height="19"/>
+  <rect class="badbar" x="17" y="199.0" width="3" height="19"/>
+  <text x="28" y="212.5" xml:space="preserve">        return Courier(self).pick_up(parcel)</text>
+  <rect class="card" x="508.5" y="72" width="428.5" height="152" rx="6"/>
+  <path class="head" d="M509.0,98 V78 q0,-5.5 5.5,-5.5 H931.0 q5.5,0 5.5,5.5 V98 z"/>
+  <text class="file" x="520.5" y="89">shipping/courier.py</text>
+  <text x="520.5" y="117.5" xml:space="preserve">class Courier:</text>
+  <rect class="bad" x="509.5" y="123.0" width="426.5" height="19"/>
+  <rect class="badbar" x="509.5" y="123.0" width="3" height="19"/>
+  <text x="520.5" y="136.5" xml:space="preserve">    def __init__(self, warehouse: Warehouse) -&gt; None:</text>
+  <text x="520.5" y="155.5" xml:space="preserve">        self.warehouse = warehouse</text>
+  <text x="520.5" y="174.5" xml:space="preserve"></text>
+  <text x="520.5" y="193.5" xml:space="preserve">    def pick_up(self, parcel: str) -&gt; str:</text>
+  <rect class="bad" x="509.5" y="199.0" width="426.5" height="19"/>
+  <rect class="badbar" x="509.5" y="199.0" width="3" height="19"/>
+  <text x="520.5" y="212.5" xml:space="preserve">        return f&quot;{parcel} from {self.warehouse.address}&quot;</text>
+  <path class="arrow-bad" d="M444.5,208.5 C475.0,208.5 475.0,113.5 505.5,113.5" marker-end="url(#bad)"/>
+  <path class="arrow-bad" d="M508.5,208.5 C478.0,208.5 478.0,151.5 447.5,151.5" marker-end="url(#bad)"/>
+  <text class="label" x="16" y="260"><tspan class="goodtext" font-weight="600">After</tspan>  the warehouse gives the courier what it needs: the address</text>
+  <rect class="card" x="16" y="272" width="428.5" height="152" rx="6"/>
+  <path class="head" d="M16.5,298 V278 q0,-5.5 5.5,-5.5 H438.5 q5.5,0 5.5,5.5 V298 z"/>
+  <text class="file" x="28" y="289">shipping/__init__.py</text>
+  <text x="28" y="317.5" xml:space="preserve">class Warehouse:</text>
+  <text x="28" y="336.5" xml:space="preserve">    def __init__(self, address: str) -&gt; None:</text>
+  <text x="28" y="355.5" xml:space="preserve">        self.address = address</text>
+  <text x="28" y="374.5" xml:space="preserve"></text>
+  <text x="28" y="393.5" xml:space="preserve">    def dispatch(self, parcel: str) -&gt; str:</text>
+  <rect class="good" x="17" y="399.0" width="426.5" height="19"/>
+  <rect class="goodbar" x="17" y="399.0" width="3" height="19"/>
+  <text x="28" y="412.5" xml:space="preserve">        return Courier(self.address).pick_up(parcel)</text>
+  <rect class="card" x="508.5" y="272" width="428.5" height="152" rx="6"/>
+  <path class="head" d="M509.0,298 V278 q0,-5.5 5.5,-5.5 H931.0 q5.5,0 5.5,5.5 V298 z"/>
+  <text class="file" x="520.5" y="289">shipping/courier.py</text>
+  <text x="520.5" y="317.5" xml:space="preserve">class Courier:</text>
+  <rect class="good" x="509.5" y="323.0" width="426.5" height="19"/>
+  <rect class="goodbar" x="509.5" y="323.0" width="3" height="19"/>
+  <text x="520.5" y="336.5" xml:space="preserve">    def __init__(self, address: str) -&gt; None:</text>
+  <rect class="good" x="509.5" y="342.0" width="426.5" height="19"/>
+  <rect class="goodbar" x="509.5" y="342.0" width="3" height="19"/>
+  <text x="520.5" y="355.5" xml:space="preserve">        self.address = address</text>
+  <text x="520.5" y="374.5" xml:space="preserve"></text>
+  <text x="520.5" y="393.5" xml:space="preserve">    def pick_up(self, parcel: str) -&gt; str:</text>
+  <rect class="good" x="509.5" y="399.0" width="426.5" height="19"/>
+  <rect class="goodbar" x="509.5" y="399.0" width="3" height="19"/>
+  <text x="520.5" y="412.5" xml:space="preserve">        return f&quot;{parcel} from {self.address}&quot;</text>
+  <path class="arrow-good" d="M444.5,408.5 C475.0,408.5 475.0,313.5 505.5,313.5" marker-end="url(#good)"/>
+</svg>

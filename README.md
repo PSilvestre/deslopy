@@ -1,0 +1,213 @@
+<p align="center"><img src="docs/logo.svg" alt="deslopy" width="400"></p>
+
+deslopy finds the structure in a Python project that makes the code hard to change: modules
+that use each other in a circle, classes whose insides the callers work on, packages that show
+more than they hide. Line linters such as ruff and type checkers do not see these problems:
+each line is fine, and the design is not.
+
+<p align="center"><img src="docs/terminal.gif" alt="deslopy on a small shop project: a module cycle, a tangle, a field leak, a shallow module and a needless None check, each with a picture"><br><sub>The <a href="docs/demo/project">demo project</a>; <code>make demo</code> renders it again.</sub></p>
+
+The rules are those of [A Philosophy of Software Design](https://web.stanford.edu/~ouster/cgi-bin/book.php)
+(Ousterhout): deep modules and narrow interfaces. deslopy brings the rules of
+[deslop-please](https://github.com/deterministic-machines/deslop-please) to Python. It is one
+binary, with the type inference of [ty](https://github.com/astral-sh/ty) built in. It does not
+import or run your code.
+
+Coding agents often write code with these problems: each line passes the linters, and the design
+gets worse. So each finding says what to fix, in words that an agent can act on.
+
+## Install
+
+```sh
+uv tool install deslopy     # or: pipx install deslopy, pip install deslopy
+uvx deslopy                 # run it once, install nothing
+```
+
+## Usage
+
+```text
+deslopy [PACKAGE.MODULE] [--allow FILE] [--update-allow FILE] [--json | --sarif] [--full]
+        [--python PATH]
+```
+
+```text
+$ deslopy
+error[field-leak]: `Cart.items` is known outside `Cart`: 2 places in 1 module
+  --> src/orders/checkout.py:16:1
+  = note: src/orders/checkout.py:16:1: `orders.checkout.pay`
+  = note: src/orders/checkout.py:21:1: `orders.checkout.pay`
+    orders.cart.Cart
+      items ◀━━━ 2  orders.checkout
+      kept: _discount
+  ...
+deslopy: 7 errors, 2 warnings, well done!
+```
+
+- The project is the nearest directory upward with a `pyproject.toml`.
+- `PACKAGE.MODULE` limits the report to what concerns one package or module.
+- Each finding ends with a picture of the problem, drawn in text.
+- The report shows the 5 findings that matter most: errors first, then by [lint](#lints), then
+  the code that the git history changes most. `--full`, JSON and SARIF show all.
+- It reads the git history by default. `history = false` in `[tool.deslopy]` turns it off. A
+  shallow clone reads none, unless `history = true`.
+- The exit status is 0 when there is no error, 1 when there are errors, and 2 when deslopy
+  cannot run. Warnings do not count.
+- deslopy reads the Python environment as ty does: `VIRTUAL_ENV`, an active Conda environment,
+  `.venv`, or `python3`. Install the project's dependencies first.
+- `--python PATH`, or `python` in `[tool.deslopy.environment]`, names another environment.
+
+## Adoption
+
+On an existing project, record the current findings once. Then fail only on new ones:
+
+```sh
+deslopy --update-allow .deslopy.allow   # write the baseline, then commit it
+deslopy --allow .deslopy.allow          # fails on new findings only
+```
+
+- An allowed entry whose finding is gone is named, so that you can remove its line.
+- `--update-allow` keeps the file's comments and order. It removes the entries that are gone,
+  and adds the new findings at the end.
+- A smaller circle than an allowed one is not new. An allowed warning is not shown.
+
+Set a lint to `error`, `warn` or `off` in `pyproject.toml`. An error fails the check, and a
+warning does not. The same file sets the limits that the lints count against:
+[docs/lints.md](docs/lints.md#limits) lists them.
+
+```toml
+[tool.deslopy.lints]
+lone-interface = "error"
+comment-noise = "off"
+
+[tool.deslopy.limits]
+held-in-mind = 7        # what a reader holds in mind; 5 by default
+long-file.lines = 3000
+```
+
+[pre-commit](https://pre-commit.com) or [prek](https://github.com/j178/prek):
+
+```yaml
+# Builds deslopy from source, which needs Rust.
+- repo: https://github.com/PSilvestre/deslopy
+  rev: v0.1.0
+  hooks:
+    - id: deslopy
+      args: [--allow, .deslopy.allow]
+# Or the wheel from PyPI.
+- repo: local
+  hooks:
+    - id: deslopy
+      name: deslopy
+      entry: deslopy --allow .deslopy.allow
+      language: python
+      additional_dependencies: [deslopy]
+      pass_filenames: false
+      types: [python]
+```
+
+GitHub Actions:
+
+```yaml
+- uses: actions/checkout@v7
+  with:
+    fetch-depth: 0   # the history ranks the findings
+- uses: astral-sh/setup-uv@v7
+- run: uv sync && uvx deslopy --allow .deslopy.allow
+```
+
+Coding agents, in `AGENTS.md`:
+
+```markdown
+- Run `deslopy` to check the code structure. Fix its findings from first principles; do not move
+  code only to hide them.
+    - `module-cycle`, `tangle`: which layer is each module on?
+    - `field-leak`, `shallow-module`: why do these attributes or functions exist? Can a narrow
+      interface hide them? Fix the pattern, not each finding.
+```
+
+## Lints
+
+| Lint | Finds | Default |
+| --- | --- | --- |
+| `module-cycle` | Sibling modules that use each other in a circle. | error |
+| `tangle` | Things that know each other in a circle, across modules or more than 5 of them. | error |
+| `field-leak` | Code outside a class that works on an attribute the class guards. | error |
+| `shallow-module` | A package that shows more than 5 functions and hides no more than it shows. | error |
+| `wide-directory` | A directory of more than 15 Python files and directories. | error |
+| `long-file` | A file of more than 2,000 lines. | error |
+| `compat-shim` | Code that a comment, a `DeprecationWarning` or `@deprecated` keeps for old callers. | error |
+| `over-validation` | A check for a `None`, an attribute or an import that the project always has. | error |
+| `comment-noise` | A label that no source defines, decision history, or a comment that names the line under it. | error |
+| `lone-interface` | An abstract class or a `Protocol` that one class of the project implements. | warn |
+| `temporal-interface` | A class whose callers must call its methods in an order. | error |
+| `literal-flag` | A boolean parameter that each call writes as a literal. | error |
+| `wide-class` | An `__init__` that sets more than 15 attributes. | error |
+| `repeated-switch` | The same switch over kinds, in two functions or more. | warn |
+| `copied-override` | Sibling overrides that repeat three statements or more. | warn |
+| `parallel-hierarchy` | Two classes whose subclasses come in pairs, one in each for each kind. | warn |
+| `wall-of-text` | Text in the README that a reader cannot scan. | warn |
+
+[docs/lints.md](docs/lints.md) says what each lint finds and what it misses. The pictures below
+show four findings in the [demo project](docs/demo/project), and one way to fix each.
+
+![module-cycle: pricing.total asks discounts.value for the coupon, and discounts imports pricing back for gross; after, pricing hands discounts the gross amount, and discounts imports nothing](docs/module-cycle.svg)
+
+![tangle: Warehouse.dispatch makes a Courier with itself, and the Courier reads the warehouse address back; after, the Warehouse gives the Courier its address, and the Courier no longer knows the Warehouse](docs/tangle.svg)
+
+![field-leak: pay checks and clears cart.items itself; after, it asks the cart whether it is empty, and tells it to clear, and only Cart works on its list](docs/field-leak.svg)
+
+![shallow-module: buy calls has, stock, set_stock and price of Catalog to take one item; after, Catalog has reserve, which does those steps, and shows three methods](docs/shallow-module.svg)
+
+The lints that read the code show the line they are about:
+
+```text
+error[over-validation]: `orders.checkout.pay` lets `coupon` be None, but its 2 calls never pass None
+  --> src/orders/checkout.py:15:1
+  = note: its calls are at src/orders/app.py:18:1, src/orders/app.py:19:1
+  = note: take None out of its type, and remove the checks for None
+    │ def pay(cart: Cart, gateway: Gateway, coupon: str | None = None, *, dry_run: bool = False) -> int:
+```
+
+## Design patterns
+
+Four lints propose a design pattern where the code shows the problem that the pattern solves:
+
+| Lint | The code shows | The pattern |
+| --- | --- | --- |
+| `repeated-switch` | `isinstance` over subclasses of one class, in several functions | A method on the base class when the kinds grow; `assert_never` at the end of each switch when the switches grow |
+| `repeated-switch` | Tests of an enum's members or of strings, in several functions | State or Strategy when the kinds grow; an enum and `assert_never` when the switches grow |
+| `copied-override` | Sibling overrides that repeat the same steps | Template Method |
+| `parallel-hierarchy` | Subclasses in pairs: `JsonReader` and `JsonWriter` | Bridge, or one class for each pair |
+| `wide-class` | Many attributes that `__init__` copies from its parameters | A settings object, such as a frozen dataclass |
+
+The git history tells which grows, and which code changes together:
+
+```text
+$ deslopy --full
+warning[repeated-switch]: 2 functions switch on the members of `orders.delivery.Delivery`: a new kind must be added to each
+  --> src/orders/pricing.py:18:1
+  = note: the history: 2 commits of the last 12 months changed its code, 2 of them in 2 or more of its 2 modules
+  = note: the others are at src/orders/shipping/__init__.py:13:1
+  = note: the history: 1 commit added a kind, and 0 commits added switch code for the kinds there were: the kinds grow faster
+  ...
+warning[parallel-hierarchy]: The subclasses of `orders.receipts.Receipt` and `orders.senders.Sender` come in pairs: 3 kinds have a class in each, `Email`, `Post`, `Sms`
+  --> src/orders/receipts.py:1:1
+  = note: the history: 2 commits of the last 12 months changed its code, 2 of them in 2 or more of its 2 modules
+  ...
+  = note: merge each pair into one class, or let each class of one hierarchy hold one of the other as a part (Bridge)
+```
+
+## Limits
+
+- deslopy reads source code. It does not see compiled types such as `torch.dtype`, or attributes
+  that code makes at run time with `setattr` or `__getattr__`.
+- The lints that read comments can be wrong: `(S3)` can be a storage service. Allow those.
+- The Python version is the environment's. Without an environment, it is the newest that ty knows.
+- deslopy reads the syntax that its ty version knows. It names each file that it cannot parse,
+  and reads the rest.
+- [docs/lints.md](docs/lints.md) gives the limits of each lint, and how deslopy reads Python.
+
+## License
+
+MIT. deslopy is inspired by [deslop-please](https://github.com/deterministic-machines/deslop-please),
+by Deterministic Machines, Inc., also MIT. Its graph, lints and report are adapted from it.
