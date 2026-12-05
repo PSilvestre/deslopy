@@ -336,3 +336,23 @@ The limits come from style guides (ASD-STE100, Google, Microsoft, digital.gov) a
 READMEs of 26 well-known projects, whose paragraphs hold 79 words at most. A comment holds more
 than a README's paragraph: at 120 words, 16 classes, functions and modules of CPython's standard
 library hold a longer one.
+
+## time-in-test
+
+A test that waits for real time to pass, or reads the real clock. It is slow when it passes,
+fails when the machine is busy, and checks something else on each run. It comes from
+deslop-please.
+
+```text
+error[time-in-test]: `tests.test_clock.test_waits_for_the_worker` uses the real clock: `time.sleep`
+  --> tests/test_clock.py:10:1
+```
+
+- The clocks are `time.sleep`, `asyncio.sleep`, `time.time`, `time.monotonic`,
+  `time.perf_counter` (and their `_ns` forms), and `datetime`'s `now`, `utcnow` and `today`.
+  ty says what a call calls, so an alias such as `from time import monotonic as now` counts.
+- A test is the outermost function that holds the calls, with the classes around it, or its
+  module. A function written in a test, and a decorator on it, are part of it.
+- A wait of zero only yields, and is no use of the clock.
+- A fake clock, `freezegun.freeze_time` or `time_machine.travel`, covers the test that it is in
+  or on, and all of a module that it is in at the top.

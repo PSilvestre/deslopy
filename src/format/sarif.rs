@@ -77,6 +77,7 @@ fn short_description(lint: Lint) -> &'static str {
         Lint::PassThroughParameter => {
             "Functions in a row hand a parameter on, and none of them uses it"
         }
+        Lint::TimeInTest => "A test waits for real time to pass, or reads the real clock",
         Lint::WideClass => "A class sets up more attributes than a reader can follow",
         Lint::RepeatedSwitch => "Several functions switch on the same kinds",
         Lint::CopiedOverride => "Sibling classes repeat the same statements in an override",
