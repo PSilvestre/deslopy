@@ -268,7 +268,7 @@ dependencies = [
 
 [[package]]
 name = "deslopy"
-version = "0.2.0-rc.1"
+version = "0.2.0"
 dependencies = [
  "pulldown-cmark",
  "ruff_db",
