@@ -1,7 +1,8 @@
 name: release
 
-# A tag `vX.Y.Z` builds the wheels and the sdist and publishes them to PyPI. PyPI trusts this
-# workflow (trusted publishing, environment `pypi`): no token. Run it by hand to build only.
+# A tag `vX.Y.Z` builds the wheels and the sdist, publishes them to PyPI, and writes the GitHub
+# release with its notes. PyPI trusts this workflow (trusted publishing, environment `pypi`): no
+# token. A tag `vX.Y.Z-rc.N` makes a candidate, a pre-release. Run it by hand to build only.
 on:
   push:
     tags: ["v*"]
@@ -65,3 +66,25 @@ jobs:
           merge-multiple: true
       - uses: astral-sh/setup-uv@v7
       - run: uv publish --check-url https://pypi.org/simple/ dist/*
+
+  notes:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # The commits since the last release that is no candidate: a candidate and its release
+          # list the same.
+          since=$(git tag --list 'v*' --sort=-v:refname | grep -v -- - | grep -vx "$TAG" | head -n1 || true)
+          uvx git-cliff "${since:+$since..}$TAG" --strip all > notes.md
+          candidate=$([[ "$TAG" == *-* ]] && echo --prerelease || true)
+          gh release create "$TAG" --title "$TAG" --notes-file notes.md $candidate

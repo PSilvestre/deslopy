@@ -36,7 +36,13 @@ git log 0ab0568..origin/main -- src/graph src/lint src/format src/allow.rs src/m
 ## Release
 
 Set `version` in `Cargo.toml`, commit, then push a tag `vX.Y.Z`. The `release` workflow builds
-the wheels and the sdist with maturin and publishes them to PyPI through trusted publishing.
+the wheels and the sdist with maturin and publishes them to PyPI through trusted publishing. Then
+it writes the GitHub release, with notes from the commit messages (`cliff.toml`).
+
+- A candidate is `X.Y.Z-rc.N`, with the tag `vX.Y.Z-rc.N`. PyPI gets `X.Y.ZrcN`, which pip and uv
+  install only when asked for it. GitHub marks it as a pre-release.
+- The notes list the `feat`, `fix`, `perf` and `docs` commits since the last release that is no
+  candidate. Before a release, see them with `uvx git-cliff vX.Y.Z..HEAD`.
 
 ## Checks
 
