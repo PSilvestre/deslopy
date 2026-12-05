@@ -14,6 +14,8 @@ trim = true
 
 [git]
 conventional_commits = true
+# A candidate's commits are those of its release too.
+ignore_tags = "-rc"
 filter_unconventional = true
 commit_parsers = [
   { message = "^feat", group = "<!-- 0 -->Features" },
