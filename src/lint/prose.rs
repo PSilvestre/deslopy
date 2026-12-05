@@ -2,6 +2,11 @@
 //! a page by its headings, lists, tables, code and pictures, and skip long
 //! text that has none of them. The limits are those of style guides, just
 //! above what the READMEs of well-known projects hold.
+//!
+//! In the code, a paragraph of a comment or a docstring that is longer than
+//! `wall-of-text.comment-words`: a reader of code skims the comments for what
+//! the code means. A comment holds more than a README's paragraph, so the
+//! limit is higher.
 
 use std::collections::BTreeSet;
 
@@ -9,7 +14,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::{Diagnostic, Lint, Location, Picture, clickable, listed};
 use crate::limits::Limit;
-use crate::model::{Document, Model};
+use crate::model::{Document, Model, Paragraph};
 
 /// Words that end with a period but end no sentence.
 const ABBREVIATIONS: [&str; 13] =
@@ -17,9 +22,55 @@ const ABBREVIATIONS: [&str; 13] =
 
 pub(super) fn check(model: &Model) -> Vec<Diagnostic> {
     // The README concerns the whole project, not one package of it.
-    match &model.readme {
+    let mut found = match &model.readme {
         Some(readme) if model.scope.is_none() => report(readme),
         _ => Vec::new(),
+    };
+    let long = |paragraph: &&Paragraph| {
+        model.in_scope(paragraph.module) && words(&paragraph.text) > Limit::CommentWords.get()
+    };
+    let mut by_owner: Vec<Vec<&Paragraph>> = Vec::new();
+    for paragraph in model.paragraphs.iter().filter(long) {
+        match by_owner.iter_mut().find(|owned| owned[0].owner == paragraph.owner) {
+            Some(owned) => owned.push(paragraph),
+            None => by_owner.push(vec![paragraph]),
+        }
+    }
+    found.extend(by_owner.into_iter().map(|owned| in_code(model, &owned)));
+    found
+}
+
+/// A report of the long paragraphs of the comments and docstrings of one owner.
+fn in_code(model: &Model, owned: &[&Paragraph]) -> Diagnostic {
+    let first = owned[0];
+    let file = &model.files[first.file.index()];
+    let location = |line| Location { file: file.path.clone(), line };
+    let (words, sentences) = (words(&first.text), sentences(&first.text));
+    let mut notes = Vec::new();
+    if owned.len() > 1 {
+        let also: Vec<String> =
+            owned[1..].iter().map(|other| clickable(&location(other.lines.0))).collect();
+        notes.push(format!("also at {}", listed(&also)));
+    }
+    notes.push(
+        "say what the code means or why it is so, in a few sentences; make parallel points a list, and move the background to docs/".to_owned(),
+    );
+    let lines = std::fs::read_to_string(model.root.join(&file.path)).unwrap_or_default();
+    let (start, end) = first.lines;
+    let quoted = lines.lines().skip(start as usize - 1).take((end - start + 1).min(6) as usize);
+    Diagnostic {
+        lint: Lint::WallOfText,
+        key: format!("{}:comment", first.owner),
+        message: format!(
+            "a paragraph of {words} words in {sentences} sentences in `{}`: readers skip a wall of text",
+            first.owner
+        ),
+        location: Some(location(start)),
+        notes,
+        picture: Picture::Quote(quoted.map(|line| line.trim().to_owned()).collect()),
+        size: owned.len(),
+        files: BTreeSet::from([first.file]),
+        weight: 0,
     }
 }
 

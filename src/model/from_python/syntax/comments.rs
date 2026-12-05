@@ -4,6 +4,11 @@
 //! decision (who decided, when, what was proposed), or the words of the line
 //! under it. A label is defined where a line starts with it: `P1. Order ...`,
 //! `- **O1**: ...`, `| H1 | ...`. A paper's section is a citation, not a label.
+//!
+//! Their paragraphs, for `wall-of-text`: runs of lines of one comment or one
+//! docstring, between blank lines, that are prose. A run with a list item, a
+//! doctest, a field, a table, a line under a heading, or a deeper indent is
+//! laid out to scan, and is no paragraph. A comment after code is no prose.
 
 use std::collections::HashSet;
 
@@ -40,6 +45,10 @@ pub(super) struct Line {
     pub(super) text: String,
     /// For a comment alone between lines of code: the line under it.
     under: Option<String>,
+    /// A comment, with no code before it on its line.
+    alone: bool,
+    /// A line of a docstring.
+    docstring: bool,
 }
 
 /// The comment and docstring lines of a module.
@@ -57,6 +66,8 @@ pub(super) fn read(source: &Source, tokens: &Tokens, body: &[Stmt]) -> Vec<Line>
                 at,
                 text: source.slice(token.range()).to_owned(),
                 under: under.map(str::to_owned),
+                alone: comment(at),
+                docstring: false,
             }
         })
         .collect();
@@ -72,11 +83,73 @@ pub(super) fn read(source: &Source, tokens: &Tokens, body: &[Stmt]) -> Vec<Line>
     });
     for string in docstrings {
         for (at, text) in source.lines_in(string.range()) {
-            found.push(Line { at, text: text.to_owned(), under: None });
+            found.push(Line {
+                at,
+                text: text.to_owned(),
+                under: None,
+                alone: false,
+                docstring: true,
+            });
         }
     }
     found.sort_by_key(|found| found.at);
     found
+}
+
+/// The paragraphs of `lines`, each with its first and last line, and its
+/// text on one line.
+pub(super) fn paragraphs(lines: &[Line]) -> Vec<((u32, u32), String)> {
+    let mut runs: Vec<Vec<(u32, usize, &str)>> = Vec::new();
+    let mut last: Option<&Line> = None;
+    for line in lines {
+        // The line without the quotes, or the `#`, with its indent.
+        let content = match (line.docstring, line.alone) {
+            (true, _) => line.text.as_str(),
+            (false, true) => line.text.trim_start().trim_start_matches('#'),
+            (false, false) => "",
+        };
+        let indent = content.len() - content.trim_start().len();
+        let content = content.trim_start();
+        // A string's prefix, as `r` in `r"""`.
+        let unprefixed = content.trim_start_matches(|c: char| "rRbBuUfF".contains(c));
+        let content = if unprefixed.starts_with(['"', '\'']) { unprefixed } else { content };
+        let content =
+            content.trim_start_matches(['"', '\'']).trim_end().trim_end_matches(['"', '\'']);
+        let joined = last.is_some_and(|last| {
+            last.at + 1 == line.at && last.docstring == line.docstring && last.alone == line.alone
+        });
+        last = Some(line);
+        if content.trim().is_empty() {
+            continue;
+        }
+        match runs.last_mut() {
+            Some(run) if joined && run.last().is_some_and(|&(at, ..)| at + 1 == line.at) => {
+                run.push((line.at, indent, content.trim()));
+            }
+            _ => runs.push(vec![(line.at, indent, content.trim())]),
+        }
+    }
+    (runs.into_iter())
+        .filter(|run| run.iter().all(|&(_, indent, text)| indent == run[0].1 && !laid_out(text)))
+        .map(|run| {
+            let text: Vec<&str> = run.iter().map(|&(_, _, text)| text).collect();
+            ((run[0].0, run[run.len() - 1].0), text.join(" "))
+        })
+        .collect()
+}
+
+/// Whether `text`, a line of a comment or a docstring, is laid out to be
+/// scanned, not read: a list item, a doctest, a field, a table row, columns,
+/// or the line under a heading.
+fn laid_out(text: &str) -> bool {
+    let numbered = text.split_once(['.', ')', ':']).is_some_and(|(number, _)| {
+        !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())
+    });
+    ["- ", "* ", "+ ", ">>>", "...", "..", ":", "|", "@"].iter().any(|start| text.starts_with(start))
+        || numbered
+        || text.chars().all(|c| "-=~^*#".contains(c))
+        // Columns, aligned with spaces.
+        || text.contains("   ")
 }
 
 /// The label that `line` defines, if it starts with one.

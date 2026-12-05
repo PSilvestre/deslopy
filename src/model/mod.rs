@@ -61,6 +61,8 @@ pub(crate) struct Model {
     /// subclass has its bases' attributes as they are: no item of its own.
     pub bases: HashMap<ItemId, Vec<ItemId>>,
     pub readme: Option<Document>,
+    /// The paragraphs of the comments and docstrings, outside tests.
+    pub paragraphs: Vec<Paragraph>,
     /// The package or module that the run reports on, or the whole project.
     /// A finding is about what it holds, and counts what its code does.
     pub scope: Option<NodeId>,
@@ -71,6 +73,19 @@ impl Model {
     pub(crate) fn in_scope(&self, node: NodeId) -> bool {
         self.scope.is_none_or(|scope| self.tree.is_within(node, scope))
     }
+}
+
+/// A paragraph of a comment or a docstring.
+#[derive(Debug)]
+pub(crate) struct Paragraph {
+    /// What holds it: `pkg.mod.Class.method`, or `pkg.mod`.
+    pub owner: String,
+    pub module: NodeId,
+    pub file: FileId,
+    /// Its first and last lines.
+    pub lines: (u32, u32),
+    /// Its words, on one line.
+    pub text: String,
 }
 
 /// A text for people to read, and its path from the project's root.

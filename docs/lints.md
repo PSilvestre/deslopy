@@ -38,6 +38,7 @@ wall-of-text.paragraph-words = 100
 | `wall-of-text.cell-words` | 40 | The most words in a table cell. |
 | `wall-of-text.cell-sentences` | 2 | The most sentences in a table cell. |
 | `wall-of-text.heading-commas` | 3 | The commas outside parentheses that make a heading a list. |
+| `wall-of-text.comment-words` | 120 | The most words in a paragraph of a comment or a docstring. |
 
 Five in mind is between Miller's seven, plus or minus two (1956), and the four chunks that later
 work finds (Cowan, 2001).
@@ -300,7 +301,7 @@ It warns.
 
 ## wall-of-text
 
-Text in the README that a reader cannot scan. It warns of:
+Text in the README, a comment or a docstring that a reader cannot scan. In the README, it warns of:
 
 - a paragraph of more than 80 words or 6 sentences;
 - a list with three items or more of 3 sentences or more;
@@ -308,11 +309,28 @@ Text in the README that a reader cannot scan. It warns of:
 - a table cell of more than 40 words or 2 sentences;
 - a heading that lists four things or more.
 
+In the code, it warns of a paragraph of a comment or a docstring of more than 120 words, once for
+each class, function or module.
+
+```text
+warning[wall-of-text]: a paragraph of 148 words in 5 sentences in `jobs.retry.backoff`: readers skip a wall of text
+  --> src/jobs/retry.py:19:1
+```
+
+- A paragraph is a run of lines between blank lines, at one indent.
+- A run with a list item, a doctest, a field (`Args:`), a table, columns or a line under a
+  heading is laid out to scan. It is no paragraph.
+- The comments above a module's first statement are its header, such as a license. It does not
+  read them.
+
 What it misses:
 
 - It reads one README: the first of `.github/README.md`, `README.md` and `docs/README.md`. It
   does not read other pages, or READMEs in other formats.
+- It reads comments on their own lines, not those after code.
 - It counts words and sentences. It does not read what they say.
 
 The limits come from style guides (ASD-STE100, Google, Microsoft, digital.gov) and from the
-READMEs of 26 well-known projects, whose paragraphs hold 79 words at most.
+READMEs of 26 well-known projects, whose paragraphs hold 79 words at most. A comment holds more
+than a README's paragraph: at 120 words, 16 classes, functions and modules of CPython's standard
+library hold a longer one.

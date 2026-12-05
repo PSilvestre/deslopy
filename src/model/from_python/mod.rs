@@ -121,7 +121,9 @@ pub(crate) fn build(
         let source = Source::new(&text, &index);
         syntax.read(&source, parsed.tokens(), &parsed.syntax().body, &required, origin);
     }
-    model.findings.extend(syntax.settle());
+    let (findings, paragraphs) = syntax.settle();
+    model.findings.extend(findings);
+    model.paragraphs = paragraphs;
     // The report ends the process soon: freeing all that ty holds takes longer than most passes.
     std::mem::forget(db);
     Ok(model)

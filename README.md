@@ -146,7 +146,7 @@ Coding agents, in `AGENTS.md`:
 | `repeated-switch` | The same switch over kinds, in two functions or more. | warn |
 | `copied-override` | Sibling overrides that repeat three statements or more. | warn |
 | `parallel-hierarchy` | Two classes whose subclasses come in pairs, one in each for each kind. | warn |
-| `wall-of-text` | Text in the README that a reader cannot scan. | warn |
+| `wall-of-text` | Text in the README, a comment or a docstring that a reader cannot scan. | warn |
 
 [docs/lints.md](docs/lints.md) says what each lint finds and what it misses. The pictures below
 show four findings in the [demo project](docs/demo/project), and one way to fix each.
