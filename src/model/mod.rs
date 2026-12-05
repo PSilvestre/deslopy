@@ -219,6 +219,8 @@ pub(crate) enum Smell {
     CopiedOverride,
     /// Two classes whose subclasses come in pairs, one in each for each kind.
     ParallelHierarchy,
+    /// A test that waits for real time to pass, or reads the real clock.
+    TimeInTest,
 }
 
 /// A function that adds nothing of its own.

@@ -71,6 +71,11 @@ fn reported(smell: Smell) -> (Lint, &'static str, &'static str) {
             "the calls that set it are at",
             "give each value its own function, or remove the branch that no call takes",
         ),
+        Smell::TimeInTest => (
+            Lint::TimeInTest,
+            "it uses the clock at",
+            "let the code tell the test its timing: give it something to wait on that says the work is done, or a clock that the test sets",
+        ),
         Smell::PassThrough => (
             Lint::PassThroughParameter,
             "it is handed on at",

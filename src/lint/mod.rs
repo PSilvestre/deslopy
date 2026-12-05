@@ -38,10 +38,11 @@ pub(crate) enum Lint {
     CopiedOverride,
     ParallelHierarchy,
     WallOfText,
+    TimeInTest,
 }
 
 impl Lint {
-    pub(crate) const ALL: [Lint; 18] = [
+    pub(crate) const ALL: [Lint; 19] = [
         Lint::ModuleCycle,
         Lint::Tangle,
         Lint::FieldLeak,
@@ -60,6 +61,7 @@ impl Lint {
         Lint::CopiedOverride,
         Lint::ParallelHierarchy,
         Lint::WallOfText,
+        Lint::TimeInTest,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -82,6 +84,7 @@ impl Lint {
             Lint::CopiedOverride => "copied-override",
             Lint::ParallelHierarchy => "parallel-hierarchy",
             Lint::WallOfText => "wall-of-text",
+            Lint::TimeInTest => "time-in-test",
         }
     }
 

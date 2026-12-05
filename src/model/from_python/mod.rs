@@ -4,8 +4,9 @@
 //! directory that is not a package itself. The first part of a name is a
 //! package. Test code (`tests`, `test_*`, `*_test`, `conftest`, and what a
 //! directory of these names holds, `src` or not) is laid out like other
-//! code, and has neither items nor references.
+//! code, and has neither items nor references: only its uses of the clock.
 
+mod clocks;
 mod db;
 mod definitions;
 mod environment;
@@ -56,8 +57,8 @@ pub(crate) fn build(
     let mut model = Model { root: root.into_std_path_buf(), ..Model::default() };
     let required = environment::Required::new(project, &site_packages);
     environment::warn(&required, db.environment());
-    // The non-test files, each with its id and module.
-    let (mut project, mut sources) = (HashSet::new(), Vec::new());
+    // The non-test files and the test files, each with its id and module.
+    let (mut project, mut sources, mut tests) = (HashSet::new(), Vec::new(), Vec::new());
     for (path, (relative, module)) in paths.iter().zip(layout.files) {
         let node = module_node(&mut model.tree, &module);
         let file = db.file(path)?;
@@ -70,14 +71,13 @@ pub(crate) fn build(
             module: node,
             lines: source_text(&db, file).as_str().lines().count(),
         });
-        if !test {
-            sources.push((file, FileId::new(model.files.len() - 1), node));
-        }
+        let at = (file, FileId::new(model.files.len() - 1), node);
+        if test { tests.push(at) } else { sources.push(at) }
     }
     let find = |query: &str| model.tree.find(query);
     let missing = |query: &str| Error::new(format!("{query}: no such package or module"));
     model.scope = scope.map(|query| find(query).ok_or_else(|| missing(query))).transpose()?;
-    db.infer(project, &sources.iter().map(|&(file, ..)| file).collect::<Vec<_>>());
+    db.infer(project.clone(), &sources.iter().map(|&(file, ..)| file).collect::<Vec<_>>());
     let mut defined = definitions::Found::default();
     for &(file, _, node) in &sources {
         definitions::read(&mut defined, file, node, &db.parsed(file).syntax().body);
@@ -120,6 +120,12 @@ pub(crate) fn build(
         warn_unparsed(&model.files[id.index()].path, &parsed, &text, &index);
         let source = Source::new(&text, &index);
         syntax.read(&source, parsed.tokens(), &parsed.syntax().body, &required, origin);
+    }
+    for &(file, id, node) in &tests {
+        let origin = Origin { name: model.tree.display(node), node, file: id };
+        let parsed = db.parsed(file);
+        let body = &parsed.syntax().body;
+        model.findings.extend(clocks::find(&db.semantic(file), &project, body, &origin));
     }
     let (findings, paragraphs) = syntax.settle();
     model.findings.extend(findings);

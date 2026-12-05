@@ -152,7 +152,7 @@ fn sarif_output_describes_every_lint() {
     assert_eq!(value["version"], "2.1.0");
     let driver = &value["runs"][0]["tool"]["driver"];
     assert_eq!(driver["name"], TOOL);
-    assert_eq!(driver["rules"].as_array().unwrap().len(), 18);
+    assert_eq!(driver["rules"].as_array().unwrap().len(), 19);
     assert_eq!(value["runs"][0]["results"], serde_json::json!([]));
 }
 
@@ -842,6 +842,31 @@ fn the_history_counts_what_grows_and_no_moved_code() {
     pyproject.push_str("\n[tool.deslopy]\nhistory = false\n");
     std::fs::write(project.join("pyproject.toml"), pyproject).unwrap();
     assert!(!run(&project, &[]).stdout.contains("= note: the history:"));
+}
+
+#[test]
+fn a_test_that_sleeps_or_reads_the_real_clock_is_time_in_test() {
+    let project = project("smells", Some("time_in_test"), "time-in-test");
+    let result = run(&project, &[]);
+    assert_eq!(result.code, Some(1));
+    assert!(result.stdout.contains(
+        "`tests.test_clock.test_waits_for_the_worker` uses the real clock: `time.sleep`"
+    ));
+    // ty sees through the alias, and a function written in a test is part of it.
+    assert!(
+        result
+            .stdout
+            .contains("`tests.test_clock.test_reads_the_clock` uses the real clock: `now`")
+    );
+    assert!(result.stdout.contains("it uses the clock at tests/test_clock.py:17:1"));
+    // A wait of zero, the project's own `sleep`, and code that is no test are not reported.
+    assert_eq!(
+        keys(&project),
+        [
+            "time-in-test tests.test_clock.test_reads_the_clock",
+            "time-in-test tests.test_clock.test_waits_for_the_worker",
+        ]
+    );
 }
 
 #[test]
