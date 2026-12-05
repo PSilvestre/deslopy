@@ -74,6 +74,9 @@ fn short_description(lint: Lint) -> &'static str {
         Lint::LoneInterface => "An interface has one implementation",
         Lint::TemporalInterface => "A class makes its callers call its methods in an order",
         Lint::LiteralFlag => "A function branches on a boolean that each call writes as a literal",
+        Lint::PassThroughParameter => {
+            "Functions in a row hand a parameter on, and none of them uses it"
+        }
         Lint::WideClass => "A class sets up more attributes than a reader can follow",
         Lint::RepeatedSwitch => "Several functions switch on the same kinds",
         Lint::CopiedOverride => "Sibling classes repeat the same statements in an override",

@@ -67,6 +67,7 @@ impl Levels {
     pub(crate) fn of(&self, lint: Lint) -> Level {
         let default = match lint {
             Lint::LoneInterface
+            | Lint::PassThroughParameter
             | Lint::RepeatedSwitch
             | Lint::CopiedOverride
             | Lint::ParallelHierarchy

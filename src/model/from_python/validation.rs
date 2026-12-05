@@ -22,6 +22,16 @@
 //! leaves at its default. Each call picks one of two functions when it is
 //! written, and a value that no call picks keeps a branch that never runs.
 //! The functions that count are those of `None` parameters.
+//!
+//! `pass-through-parameter`: a parameter that functions hand on, one to the
+//! next, and none of them uses: its one use is an argument of one call of the
+//! project, whose function is known. A function that hands it to more calls
+//! works with it. Each of them must know of a value that
+//! only the last one needs (Ousterhout's pass-through variable). A forwarder
+//! adds nothing, so a chain goes through it without counting it. A chain ends
+//! at a constructor, which hands values to the parts it makes, and at a
+//! function whose signature it does not choose: one that the code hands
+//! around, or that a method of the same name may stand in for.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -29,13 +39,14 @@ use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor};
 use ruff_python_ast::{
     AnyNodeRef, Comprehension, Expr, ExprCall, ParameterWithDefault, Stmt, StmtFunctionDef, UnaryOp,
 };
-use ruff_text_size::Ranged;
+use ruff_text_size::{Ranged, TextSize};
 
 use super::definitions::{called, last_name};
 use super::inherit::{bare, below, nearest, reached};
 use super::interfaces::Class;
 use super::resolve::Resolver;
-use crate::model::{FileId, Finding, ItemId, ItemKind, Model, NodeId, Smell};
+use crate::limits::Limit;
+use crate::model::{FileId, Finding, ItemId, ItemKind, Model, NodeId, Smell, Wrapper};
 
 /// Decorators that leave a function's parameters as they are.
 const PLAIN: [&str; 5] = ["cache", "classmethod", "lru_cache", "override", "staticmethod"];
@@ -78,6 +89,16 @@ struct Signature {
     optional: Vec<Parameter>,
     /// The parameters that the body branches on, with their default.
     flags: Vec<(Parameter, bool)>,
+    /// Each parameter but `*args` and `**kwargs`, and its place among the positional ones.
+    names: Vec<(String, Option<usize>)>,
+    /// The parameters that the body only hands on, each with the call it is handed to.
+    handed: Vec<(Parameter, (TextSize, Slot))>,
+}
+
+/// Where a call passes a value: at a place among its positional arguments, or by name.
+enum Slot {
+    At(usize),
+    Named(String),
 }
 
 struct Parameter {
@@ -107,6 +128,8 @@ struct Call {
     /// The receiver is passed for it: `queue.push(x)`, `Queue(x)`.
     bound: bool,
     site: (FileId, u32),
+    /// Where the call starts in its file.
+    start: TextSize,
 }
 
 impl Seen {
@@ -141,7 +164,19 @@ impl Seen {
             branched.contains(one.0.parameter.name.as_str()).then(|| (described(one), default))
         });
         let (optional, flags) = (optional.map(described).collect(), flags.collect());
-        self.signatures.insert(item, Signature { file, module, optional, flags });
+        let names = (all.iter())
+            .map(|(parameter, at)| (parameter.parameter.name.to_string(), *at))
+            .collect();
+        let mut passed = handed_on(function);
+        // What the function works on: its first parameter, after `self` or `cls`.
+        let receiver = all
+            .first()
+            .is_some_and(|(first, _)| matches!(first.parameter.name.as_str(), "self" | "cls"));
+        let handed = (all.iter().skip(1 + usize::from(receiver)))
+            .filter_map(|one| Some((described(one), passed.remove(one.0.parameter.name.as_str())?)))
+            .collect();
+        let signature = Signature { file, module, optional, flags, names, handed };
+        self.signatures.insert(item, signature);
     }
 
     /// Notes a reference to `item` at `expr`, which `parents` hold, the innermost last.
@@ -179,6 +214,7 @@ impl Seen {
                 || arguments.keywords.iter().any(|keyword| keyword.arg.is_none()),
             bound: kind == ItemKind::Type || resolver.bound(expr),
             site,
+            start: call.start(),
         });
     }
 
@@ -338,24 +374,31 @@ impl Seen {
             .filter(|item| item.parent.is_some_and(|class| kinds.protocols.contains(&class)))
             .map(|item| bare(&item.name))
             .collect();
+        // The functions whose signature the code that calls them does not choose.
+        let fixed: HashSet<ItemId> = (self.signatures.keys().copied())
+            .filter(|&function| {
+                let item = &items[function.index()];
+                let name = bare(&item.name);
+                let stands_in = item.parent.is_some_and(|class| {
+                    let same = |class| methods.get(&(class, name)).copied();
+                    name != "__init__"
+                        && (item.protocol
+                            || self.unknown.contains(name)
+                            || protocol_methods.contains(name)
+                            || kinds.foreign.contains(&class)
+                            || nearest(&model.bases, class, same).is_some()
+                            || nearest(&below, class, same).is_some())
+                });
+                escaped.contains(&function) || stands_in
+            })
+            .collect();
         let mut findings = Vec::new();
         for (&function, signature) in &self.signatures {
             let item = &items[function.index()];
-            let name = bare(&item.name);
-            let stands_in = item.parent.is_some_and(|class| {
-                let same = |class| methods.get(&(class, name)).copied();
-                name != "__init__"
-                    && (item.protocol
-                        || self.unknown.contains(name)
-                        || protocol_methods.contains(name)
-                        || kinds.foreign.contains(&class)
-                        || nearest(&model.bases, class, same).is_some()
-                        || nearest(&below, class, same).is_some())
-            });
             let Some(seen) = calls.get(&function) else { continue };
             let exported = self.exported.contains(&function)
                 || item.parent.is_some_and(|class| self.exported.contains(&class));
-            if escaped.contains(&function) || stands_in || exported {
+            if fixed.contains(&function) || exported {
                 continue;
             }
             let qualified = format!("{}.{}", model.tree.display(signature.module), item.name);
@@ -366,9 +409,158 @@ impl Seen {
                 findings.extend(over_validation(&qualified, signature, optional, seen));
             }
         }
+        let callee = |call: &Call| match items[call.target.index()].kind {
+            ItemKind::Type => constructor(call.target),
+            _ => Some(call.target),
+        };
+        findings.extend(self.pass_throughs(model, &fixed, callee));
         findings
     }
+
+    /// A finding for each parameter that more than `pass-through-parameter.functions`
+    /// functions in a row hand on without a use, at the first of them.
+    fn pass_throughs(
+        &self,
+        model: &Model,
+        fixed: &HashSet<ItemId>,
+        callee: impl Fn(&Call) -> Option<ItemId>,
+    ) -> Vec<Finding> {
+        let mut calls: HashMap<(FileId, TextSize), Vec<&Call>> = HashMap::new();
+        for call in &self.calls {
+            calls.entry((call.site.0, call.start)).or_default().push(call);
+        }
+        // Each parameter that a function only hands on, to the parameters it is handed to.
+        let mut legs: Legs<'_> = HashMap::new();
+        for (&function, signature) in &self.signatures {
+            let item = &model.items[function.index()];
+            if fixed.contains(&function)
+                || (item.parent.is_some() && bare(&item.name) == "__init__")
+            {
+                continue;
+            }
+            'handed: for (parameter, (start, slot)) in &signature.handed {
+                let Some(made) = calls.get(&(signature.file, *start)) else { continue };
+                let mut to = Vec::new();
+                for call in made {
+                    let target = callee(call).filter(|_| !call.spread);
+                    let Some((target, other)) =
+                        target.and_then(|target| Some((target, self.signatures.get(&target)?)))
+                    else {
+                        continue 'handed;
+                    };
+                    let name = (other.names.iter()).find(|(name, at)| match slot {
+                        Slot::At(at_call) => *at == Some(at_call + usize::from(call.bound)),
+                        Slot::Named(named) => name == named,
+                    });
+                    let Some((name, _)) = name else { continue 'handed };
+                    to.push(((target, name.as_str()), call.site));
+                }
+                legs.insert((function, parameter.name.as_str()), to);
+            }
+        }
+        let forwarders: HashSet<ItemId> = (model.wrappers.iter())
+            .filter(|(_, wrapper)| matches!(wrapper, Wrapper::Forwarder { .. }))
+            .map(|(&function, _)| function)
+            .collect();
+        let chains = Chains { legs, forwarders, depths: HashMap::new() };
+        chains.findings(model, &self.signatures)
+    }
 }
+
+/// The parameters that functions only hand on, and where to.
+struct Chains<'a> {
+    legs: Legs<'a>,
+    forwarders: HashSet<ItemId>,
+    /// How many functions in a row, from each parameter's, hand its value on
+    /// without a use, forwarders not counted.
+    depths: HashMap<Hand<'a>, usize>,
+}
+
+impl<'a> Chains<'a> {
+    /// A finding for each function that starts chains of more than
+    /// `pass-through-parameter.functions`, with the longest chain.
+    fn findings(mut self, model: &Model, signatures: &HashMap<ItemId, Signature>) -> Vec<Finding> {
+        for hand in self.legs.keys().copied().collect::<Vec<_>>() {
+            self.depth(hand, &mut HashSet::new());
+        }
+        // What a function that counts hands on starts no chain of its own.
+        let landed: HashSet<Hand<'_>> = (self.legs.iter())
+            .filter(|((function, _), _)| !self.forwarders.contains(function))
+            .flat_map(|(_, to)| to.iter().map(|&(to, _)| to))
+            .collect();
+        let mut heads: BTreeMap<ItemId, Vec<(usize, &str)>> = BTreeMap::new();
+        for (&hand, &count) in &self.depths {
+            let starts = !landed.contains(&hand) && !self.forwarders.contains(&hand.0);
+            if starts && count >= Limit::PassThroughFunctions.get() {
+                heads.entry(hand.0).or_default().push((count, hand.1));
+            }
+        }
+        let mut findings = Vec::new();
+        for (function, mut handed) in heads {
+            handed.sort_by_key(|&(count, name)| (std::cmp::Reverse(count), name));
+            let (count, name) = handed[0];
+            let (path, also) = self.longest((function, name));
+            let names: Vec<String> =
+                path.iter().map(|&function| model.qualified(function)).collect();
+            let signature = &signatures[&function];
+            let parameter = (signature.handed.iter())
+                .find(|(parameter, _)| parameter.name == name)
+                .map(|(parameter, _)| parameter)
+                .expect("a chain starts at a handed parameter");
+            let message = format!(
+                "`{}` takes `{name}` only to hand it on: {count} functions in a row pass it without a use, to `{}`",
+                names[0],
+                names[names.len() - 1]
+            );
+            let mut found =
+                finding(Smell::PassThrough, &names[0], signature, parameter, message, also);
+            found.notes.push(format!("the path: `{}`", names.join("` → `")));
+            if handed.len() > 1 {
+                let others: Vec<&str> = handed[1..].iter().map(|&(_, name)| name).collect();
+                found.notes.push(format!("it hands on `{}` the same way", others.join("`, `")));
+            }
+            findings.push(found);
+        }
+        findings
+    }
+
+    /// The functions of the longest chain from `hand`, each once, and the calls between them.
+    fn longest(&self, mut hand: Hand<'a>) -> (Vec<ItemId>, Vec<(FileId, u32)>) {
+        let (mut path, mut also, mut passed) = (vec![hand.0], Vec::new(), HashSet::from([hand]));
+        while let Some(next) = self.legs.get(&hand) {
+            let fresh = next.iter().filter(|(to, _)| !passed.contains(to));
+            let deepest = fresh.max_by_key(|(to, _)| self.depths.get(to).copied().unwrap_or(0));
+            let Some(&(to, site)) = deepest else { break };
+            (hand, _) = (to, passed.insert(to));
+            path.push(to.0);
+            also.push(site);
+        }
+        (path, also)
+    }
+
+    fn depth(&mut self, hand: Hand<'a>, open: &mut HashSet<Hand<'a>>) -> usize {
+        if let Some(&known) = self.depths.get(&hand) {
+            return known;
+        }
+        let Some(to) = self.legs.get(&hand).cloned() else { return 0 };
+        if !open.insert(hand) {
+            // A function that hands it to itself: the chain goes no further.
+            return 0;
+        }
+        let deepest = to.iter().map(|&(next, _)| self.depth(next, open)).max();
+        open.remove(&hand);
+        let own = usize::from(!self.forwarders.contains(&hand.0));
+        let found = own + deepest.unwrap_or(0);
+        self.depths.insert(hand, found);
+        found
+    }
+}
+
+/// A parameter of a function, by its name.
+type Hand<'a> = (ItemId, &'a str);
+
+/// Each parameter that a function only hands on, to the parameter it is handed to, and where.
+type Legs<'a> = HashMap<Hand<'a>, Vec<(Hand<'a>, (FileId, u32))>>;
 
 impl Call {
     /// What the call passes for `parameter`: nothing, if its default holds.
@@ -507,6 +699,90 @@ impl<'a> SourceOrderVisitor<'a> for Tests<'a> {
     fn visit_comprehension(&mut self, comprehension: &'a Comprehension) {
         comprehension.ifs.iter().for_each(|test| self.test(test));
         source_order::walk_comprehension(self, comprehension);
+    }
+}
+
+/// The parameters of `function` that its body hands to one call as they are,
+/// and uses in no other way, each with where it is handed.
+fn handed_on(function: &StmtFunctionDef) -> HashMap<&str, (TextSize, Slot)> {
+    let names = function.parameters.iter_non_variadic_params();
+    let mut uses = Uses {
+        parameters: names.map(|parameter| parameter.parameter.name.as_str()).collect(),
+        handed: HashMap::new(),
+        used: HashSet::new(),
+        nested: 0,
+    };
+    uses.visit_body(&function.body);
+    let Uses { handed, used, .. } = uses;
+    (handed.into_iter())
+        .filter(|(name, _)| !used.contains(name))
+        .filter_map(|(name, mut calls)| (calls.len() == 1).then(|| (name, calls.remove(0))))
+        .collect()
+}
+
+/// How a function's body uses its parameters: those it hands to a call as
+/// they are, with the calls, and those it uses in another way.
+struct Uses<'a> {
+    parameters: HashSet<&'a str>,
+    handed: HashMap<&'a str, Vec<(TextSize, Slot)>>,
+    used: HashSet<&'a str>,
+    /// How deep in nested functions and classes the walk is: what they hand
+    /// on, they use.
+    nested: usize,
+}
+
+impl<'a> Uses<'a> {
+    /// The parameter that `expr` is, as it is.
+    fn parameter(&self, expr: &'a Expr) -> Option<&'a str> {
+        let name = expr.as_name_expr()?.id.as_str();
+        self.parameters.contains(name).then_some(name)
+    }
+
+    fn hand(&mut self, call: &ExprCall, name: &'a str, slot: Slot) {
+        self.handed.entry(name).or_default().push((call.start(), slot));
+    }
+}
+
+impl<'a> SourceOrderVisitor<'a> for Uses<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        let nested = matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_));
+        self.nested += usize::from(nested);
+        source_order::walk_stmt(self, stmt);
+        self.nested -= usize::from(nested);
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        match expr {
+            Expr::Name(name) if self.parameters.contains(name.id.as_str()) => {
+                self.used.insert(name.id.as_str());
+            }
+            Expr::Call(call) if self.nested == 0 => {
+                self.visit_expr(&call.func);
+                for (at, argument) in call.arguments.args.iter().enumerate() {
+                    match self.parameter(argument) {
+                        Some(name) => self.hand(call, name, Slot::At(at)),
+                        None => self.visit_expr(argument),
+                    }
+                }
+                for keyword in &call.arguments.keywords {
+                    match (&keyword.arg, self.parameter(&keyword.value)) {
+                        (Some(arg), Some(name)) => {
+                            self.hand(call, name, Slot::Named(arg.to_string()));
+                        }
+                        _ => self.visit_expr(&keyword.value),
+                    }
+                }
+                return;
+            }
+            Expr::Lambda(_) => {
+                self.nested += 1;
+                source_order::walk_expr(self, expr);
+                self.nested -= 1;
+                return;
+            }
+            _ => {}
+        }
+        source_order::walk_expr(self, expr);
     }
 }
 

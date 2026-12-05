@@ -32,6 +32,7 @@ pub(crate) enum Lint {
     LoneInterface,
     TemporalInterface,
     LiteralFlag,
+    PassThroughParameter,
     WideClass,
     RepeatedSwitch,
     CopiedOverride,
@@ -40,7 +41,7 @@ pub(crate) enum Lint {
 }
 
 impl Lint {
-    pub(crate) const ALL: [Lint; 17] = [
+    pub(crate) const ALL: [Lint; 18] = [
         Lint::ModuleCycle,
         Lint::Tangle,
         Lint::FieldLeak,
@@ -53,6 +54,7 @@ impl Lint {
         Lint::LoneInterface,
         Lint::TemporalInterface,
         Lint::LiteralFlag,
+        Lint::PassThroughParameter,
         Lint::WideClass,
         Lint::RepeatedSwitch,
         Lint::CopiedOverride,
@@ -74,6 +76,7 @@ impl Lint {
             Lint::LoneInterface => "lone-interface",
             Lint::TemporalInterface => "temporal-interface",
             Lint::LiteralFlag => "literal-flag",
+            Lint::PassThroughParameter => "pass-through-parameter",
             Lint::WideClass => "wide-class",
             Lint::RepeatedSwitch => "repeated-switch",
             Lint::CopiedOverride => "copied-override",

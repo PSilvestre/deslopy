@@ -57,6 +57,10 @@ pub(crate) enum Limit {
     /// The fewest kinds that the subclasses of two classes share, to be
     /// parallel hierarchies.
     ParallelPairs,
+    /// The fewest functions in a row that hand a parameter on without a use.
+    /// One is a helper, and two are a layer over a helper; past that, each
+    /// of them knows of a value that only the last one needs.
+    PassThroughFunctions,
     /// How far back the history counts the commits that changed a finding's
     /// code, from the last commit.
     HistoryMonths,
@@ -91,7 +95,7 @@ pub(crate) enum Limit {
 const ANY: RangeInclusive<usize> = 1..=usize::MAX;
 
 impl Limit {
-    const ALL: [Limit; 22] = [
+    const ALL: [Limit; 23] = [
         Limit::HeldInMind,
         Limit::Shown,
         Limit::DirectoryMembers,
@@ -104,6 +108,7 @@ impl Limit {
         Limit::SwitchClasses,
         Limit::SwitchValues,
         Limit::ParallelPairs,
+        Limit::PassThroughFunctions,
         Limit::HistoryMonths,
         Limit::ParagraphWords,
         Limit::ParagraphSentences,
@@ -131,6 +136,7 @@ impl Limit {
             Limit::SwitchClasses => ("repeated-switch.classes", 3, 2..=usize::MAX),
             Limit::SwitchValues => ("repeated-switch.values", 2, 2..=usize::MAX),
             Limit::ParallelPairs => ("parallel-hierarchy.pairs", 3, 2..=usize::MAX),
+            Limit::PassThroughFunctions => ("pass-through-parameter.functions", 3, ANY),
             Limit::HistoryMonths => ("history.months", 12, ANY),
             Limit::ParagraphWords => ("wall-of-text.paragraph-words", 80, ANY),
             Limit::ParagraphSentences => ("wall-of-text.paragraph-sentences", 6, ANY),
