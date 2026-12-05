@@ -12,9 +12,12 @@
 //!
 //! For the switches that `repeated-switch` finds, it counts the commits that
 //! add a kind and those that add switch code for the kinds there are, in a
-//! note. The design must make cheap what grows more often. It finds the kinds by name, as the finding
-//! writes them. A line is a test when it calls `isinstance`, compares, or is
-//! a `case`.
+//! note. The design must make cheap what grows more often. It finds the kinds
+//! by name, as the finding writes them. A kind comes in any file, as a class
+//! does in its own. Switch code is in the files of the finding's switches:
+//! other code that tests the same names, such as `"weight"`, is not this
+//! design. A line is a test when it calls `isinstance`, compares, or is a
+//! `case`.
 //!
 //! An agent that fixes a finding adds commits to the history, and the history
 //! must not report the fix. It makes no finding: it weighs the findings that
@@ -117,75 +120,115 @@ fn history(model: &mut Model, log: &str) -> History {
             written.entry(name).or_default().push((at, kind));
         }
     }
+    let mut changes: Vec<Change> = Vec::new();
+    lines(log, |line| {
+        if let Line::Commit(time) = line {
+            changes.push(Change { time, files: Vec::new(), renames: Vec::new(), hits: Vec::new() });
+        }
+        let Some(change) = changes.last_mut() else { return };
+        match line {
+            Line::Commit(_) => {}
+            Line::File(path) => change.files.push(path),
+            Line::Renamed(from, to) => change.renames.push((from, to)),
+            Line::Added(text) => change.note(text, 1, &written),
+            Line::Removed(text) => change.note(text, -1, &written),
+        }
+    });
+    let named = named(&changes, model);
+    // A kind is the project's, and comes where it comes. A switch is written
+    // in the files of its finding.
+    let places: Vec<HashSet<FileId>> = (model.findings.iter())
+        .map(|finding| std::iter::once(&finding.at).chain(&finding.also).map(|at| at.0).collect())
+        .collect();
     let mut counts: Vec<Count> =
         model.findings.iter().map(|finding| Count::new(finding.kinds.len())).collect();
-    let mut commit = Commit::default();
-    let mut changes: Vec<Change> = Vec::new();
-    lines(log, |line| match line {
-        Line::Commit(time) => {
-            commit.close(&mut counts);
-            changes.push(Change { time, files: Vec::new(), renames: Vec::new() });
+    for (change, files) in changes.iter().zip(&named) {
+        let mut commit = Commit::default();
+        for hit in &change.hits {
+            let switch = files[hit.file].is_some_and(|file| places[hit.at].contains(&file));
+            commit.note(hit, switch, &counts);
         }
-        Line::File(path) => {
-            if let Some(change) = changes.last_mut() {
-                change.files.push(path);
-            }
-        }
-        Line::Renamed(from, to) => {
-            if let Some(change) = changes.last_mut() {
-                change.renames.push((from, to));
-            }
-        }
-        Line::Added(text) => commit.note(text, 1, &written, &counts),
-        Line::Removed(text) => commit.note(text, -1, &written, &counts),
-    });
-    commit.close(&mut counts);
+        commit.close(&mut counts);
+    }
     let findings = model.findings.iter_mut().zip(&counts);
     for (finding, count) in findings.filter(|(_, count)| count.started()) {
         finding.notes.push(count.note());
     }
-    History { recent: recent(&changes, model) }
+    History { recent: recent(&changes, &named) }
 }
 
 /// What one commit changed: when, the files it changed, by their names
-/// then, and the files it renamed.
+/// then, the files it renamed, and the kinds its lines write.
 struct Change<'a> {
     time: i64,
     files: Vec<&'a str>,
     renames: Vec<(&'a str, &'a str)>,
+    hits: Vec<Hit>,
 }
 
-/// The files of `model` that each commit of the last months changed, newest
-/// first. A file is known by its name now: the history follows its renames.
-fn recent(changes: &[Change], model: &Model) -> Vec<BTreeSet<FileId>> {
+impl Change<'_> {
+    /// Notes the kinds that a line of its last file writes: a line that it
+    /// adds (`sign` 1) or removes (`sign` -1).
+    fn note(&mut self, line: &str, sign: isize, written: &Written) {
+        let Some(file) = self.files.len().checked_sub(1) else { return };
+        let mut test = None;
+        tokens(line, |token| {
+            for &(at, kind) in written.get(token).into_iter().flatten() {
+                let test = *test.get_or_insert_with(|| is_test(line));
+                self.hits.push(Hit { file, at, kind, sign, test });
+            }
+        });
+    }
+}
+
+/// A kind of a finding that a line of a commit writes.
+struct Hit {
+    /// The file of the line, in [`Change::files`].
+    file: usize,
+    /// The finding, and the kind in it.
+    at: usize,
+    kind: usize,
+    /// 1 when the commit adds the line, -1 when it removes it.
+    sign: isize,
+    /// Whether the line tests a value, as [`is_test`] says.
+    test: bool,
+}
+
+/// By commit, the file of `model` that each of its files is now, if any. A
+/// file is known by its name now: the history follows its renames.
+fn named(changes: &[Change], model: &Model) -> Vec<Vec<Option<FileId>>> {
     let ids: HashMap<&str, FileId> = (model.files.iter().enumerate())
         .map(|(at, file)| (file.path.as_str(), FileId::new(at)))
         .collect();
-    let last = changes.iter().map(|change| change.time).max().unwrap_or_default();
-    let since =
-        last - MONTH * i64::try_from(Limit::HistoryMonths.get()).unwrap_or(i64::MAX / MONTH);
     // By a name that a file had, its name now.
     let mut now: HashMap<&str, &str> = HashMap::new();
-    let mut recent = Vec::new();
+    let mut named = Vec::new();
     for change in changes.iter().rev() {
-        if change.time >= since {
-            let files: BTreeSet<FileId> = (change.files.iter())
-                .filter_map(|path| ids.get(named(&now, path)).copied())
-                .collect();
-            if !files.is_empty() {
-                recent.push(files);
-            }
-        }
+        named.push(change.files.iter().map(|path| ids.get(now_of(&now, path)).copied()).collect());
         let renamed: Vec<(&str, &str)> =
-            change.renames.iter().map(|&(from, to)| (from, named(&now, to))).collect();
+            change.renames.iter().map(|&(from, to)| (from, now_of(&now, to))).collect();
         now.extend(renamed);
     }
-    recent
+    named.reverse();
+    named
 }
 
 /// The name now of the file that had the name `path`, by the renames in `now`.
-fn named<'a>(now: &HashMap<&'a str, &'a str>, path: &'a str) -> &'a str {
+fn now_of<'a>(now: &HashMap<&'a str, &'a str>, path: &'a str) -> &'a str {
     now.get(path).copied().unwrap_or(path)
+}
+
+/// The files of the model that each commit of the last months changed, by
+/// their names now, newest first.
+fn recent(changes: &[Change], named: &[Vec<Option<FileId>>]) -> Vec<BTreeSet<FileId>> {
+    let last = changes.iter().map(|change| change.time).max().unwrap_or_default();
+    let since =
+        last - MONTH * i64::try_from(Limit::HistoryMonths.get()).unwrap_or(i64::MAX / MONTH);
+    let recent = changes.iter().zip(named).rev().filter(|(change, _)| change.time >= since);
+    recent
+        .map(|(_, files)| files.iter().flatten().copied().collect::<BTreeSet<FileId>>())
+        .filter(|files| !files.is_empty())
+        .collect()
 }
 
 impl History {
@@ -272,20 +315,15 @@ struct Commit {
 }
 
 impl Commit {
-    /// Notes a line that the commit adds (`sign` 1) or removes (`sign` -1).
-    fn note(&mut self, line: &str, sign: isize, written: &Written, counts: &[Count]) {
-        let mut test = None;
-        tokens(line, |token| {
-            for &(at, kind) in written.get(token).into_iter().flatten() {
-                if !counts[at].born[kind] {
-                    if sign > 0 {
-                        self.births.entry(at).or_default().insert(kind);
-                    }
-                } else if *test.get_or_insert_with(|| is_test(line)) {
-                    *self.tests.entry(at).or_default() += sign;
-                }
+    /// Notes `hit`, which the commit writes, in a file of its finding's switches when `switch`.
+    fn note(&mut self, hit: &Hit, switch: bool, counts: &[Count]) {
+        if !counts[hit.at].born[hit.kind] {
+            if hit.sign > 0 {
+                self.births.entry(hit.at).or_default().insert(hit.kind);
             }
-        });
+        } else if hit.test && switch {
+            *self.tests.entry(hit.at).or_default() += hit.sign;
+        }
     }
 
     /// Adds what the commit did to `counts`, and starts the next commit.

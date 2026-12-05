@@ -80,6 +80,8 @@ switch code, and says which grows. A fix adds commits too, so:
 
 - The history makes no finding. It weighs the findings that the code shows.
 - It counts growth, not change. A moved class is not a new kind, and a moved switch adds nothing.
+- A kind comes in any file. Switch code is only in the files of the finding's switches: a test of
+  the same name in other code, such as `"weight"`, is another design.
 - A switch that ends in `assert_never` is the fix for growing switches, and is not reported.
 
 ## module-cycle

@@ -824,6 +824,10 @@ fn the_history_counts_what_grows_and_no_moved_code() {
     commit("move a switch");
     edit("kinds.py", &|text| text + "\n\nclass Hexagon(Shape):\n    pass\n");
     commit("a kind");
+    // A test of a kind's name outside the switches' files is no switch code.
+    let audit = "from jobs.kinds import Square\n\n\ndef audited(kinds: set[type]) -> bool:\n    return Square in kinds\n";
+    edit("audit.py", &|_| audit.to_owned());
+    commit("other code");
     let result = run(&project, &[]);
     assert_eq!(result.code, Some(0));
     assert!(result.stdout.contains(
