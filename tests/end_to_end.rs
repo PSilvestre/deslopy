@@ -531,17 +531,22 @@ fn a_parameter_that_lets_in_none_that_no_call_passes_is_over_validation() {
     // A function handed around, one that a method of the same name or a protocol's stands in for,
     // and one that its package's `__init__` exports keep their parameters: who calls them is
     // unknown. A call may pass None through an alias of its type, through the names that a class
-    // body binds to the function, or through `super()`.
+    // body binds to the function, or through `super()`. A result lets in None when a return
+    // may give it, or when the body can run off its end.
     assert_eq!(
         variant_keys("smells", Some("over_validation")),
         [
             "lone-interface jobs.sink.Sink",
+            "over-validation jobs.results.first(return)",
             "over-validation jobs.store.Pool.__init__(name)",
             "over-validation jobs.store.load(limit)"
         ]
     );
     let result = run(&project("smells", Some("over_validation"), "over-validation"), &[]);
     assert!(result.stdout.contains("its calls are at src/jobs/runner.py:9:1"));
+    assert!(result.stdout.contains(
+        "`jobs.results.first` lets its result be None, but its 1 return never gives None"
+    ));
 }
 
 #[test]

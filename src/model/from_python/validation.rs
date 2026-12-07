@@ -11,6 +11,10 @@
 //! calls are its class's. A package's interface, what its `__init__` imports,
 //! has callers outside the project.
 //!
+//! A result that lets in `None`, which no `return` gives: each caller's check
+//! for `None` guards against nothing. The same functions count. A body that
+//! can run off its end returns `None`, and a generator's result is no value.
+//!
 //! `hasattr(x, "a")` and `getattr(x, "a", default)` on an instance of a class
 //! of the project, or on the class: the class says whether it has `a`. Not
 //! counted: a class that makes attributes (`__getattr__`), one with a base
@@ -93,6 +97,9 @@ struct Signature {
     names: Vec<(String, Option<usize>)>,
     /// The parameters that the body only hands on, each with the call it is handed to.
     handed: Vec<(Parameter, (TextSize, Slot))>,
+    /// Its result, named `return`, if it lets in `None` and no `return` gives it, with how many
+    /// `return`s there are.
+    result: Option<(Parameter, usize)>,
 }
 
 /// Where a call passes a value: at a place among its positional arguments, or by name.
@@ -175,7 +182,15 @@ impl Seen {
         let handed = (all.iter().skip(1 + usize::from(receiver)))
             .filter_map(|one| Some((described(one), passed.remove(one.0.parameter.name.as_str())?)))
             .collect();
-        let signature = Signature { file, module, optional, flags, names, handed };
+        // A bare `-> None` lets in nothing else.
+        let result = (function.returns.as_deref())
+            .filter(|returns| !returns.is_none_literal_expr() && names_none(returns))
+            .and_then(|returns| {
+                let (line, quote) = (resolver.line(returns), resolver.quote(returns));
+                let parameter = Parameter { name: "return".to_owned(), at: None, line, quote };
+                Some((parameter, never_none(function, resolver)?))
+            });
+        let signature = Signature { file, module, optional, flags, names, handed, result };
         self.signatures.insert(item, signature);
     }
 
@@ -407,6 +422,22 @@ impl Seen {
             }
             for optional in &signature.optional {
                 findings.extend(over_validation(&qualified, signature, optional, seen));
+            }
+            if let Some((result, returns)) = &signature.result {
+                let returns = match returns {
+                    1 => "its 1 return never gives".to_owned(),
+                    count => format!("its {count} returns never give"),
+                };
+                let message = format!("`{qualified}` lets its result be None, but {returns} None");
+                let also = seen.iter().map(|call| call.site).collect();
+                findings.push(finding(
+                    Smell::OverValidation,
+                    &qualified,
+                    signature,
+                    result,
+                    message,
+                    also,
+                ));
             }
         }
         let callee = |call: &Call| match items[call.target.index()].kind {
@@ -812,6 +843,67 @@ fn handed(expr: &Expr, parents: &[AnyNodeRef<'_>]) -> bool {
             | AnyNodeRef::StmtReturn(_),
         ] => true,
         _ => false,
+    }
+}
+
+/// How many `return`s the body of `function` has, if it has one or more,
+/// none of them may give `None`, and the body cannot run off its end. A
+/// generator's result is no value.
+fn never_none(function: &StmtFunctionDef, resolver: &Resolver<'_, '_>) -> Option<usize> {
+    let mut returns = Returns { values: Vec::new(), generator: false };
+    returns.visit_body(&function.body);
+    let count = returns.values.len();
+    let none = |value: Option<&Expr>| value.is_none_or(|value| resolver.may_be_none(value));
+    let gives = !returns.generator && ends(&function.body) && !returns.values.into_iter().any(none);
+    (gives && count > 0).then_some(count)
+}
+
+/// Whether `body` cannot run off its end: it ends in a `return` or a
+/// `raise`, or in an `if`, `with` or `try` whose every way out does.
+fn ends(body: &[Stmt]) -> bool {
+    match body.last() {
+        Some(Stmt::Return(_) | Stmt::Raise(_)) => true,
+        Some(Stmt::If(branch)) => {
+            ends(&branch.body)
+                && branch.elif_else_clauses.last().is_some_and(|last| last.test.is_none())
+                && branch.elif_else_clauses.iter().all(|clause| ends(&clause.body))
+        }
+        Some(Stmt::With(with)) => ends(&with.body),
+        Some(Stmt::Try(attempt)) => {
+            (ends(&attempt.body) || ends(&attempt.orelse))
+                && attempt.handlers.iter().all(|handler| match handler {
+                    ruff_python_ast::ExceptHandler::ExceptHandler(handler) => ends(&handler.body),
+                })
+        }
+        _ => false,
+    }
+}
+
+/// The values of a body's `return`s, and whether it yields, not counting the
+/// functions and classes written in it.
+struct Returns<'a> {
+    values: Vec<Option<&'a Expr>>,
+    generator: bool,
+}
+
+impl<'a> SourceOrderVisitor<'a> for Returns<'a> {
+    fn visit_stmt(&mut self, stmt: &'a Stmt) {
+        match stmt {
+            Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
+            Stmt::Return(found) => {
+                self.values.push(found.value.as_deref());
+                source_order::walk_stmt(self, stmt);
+            }
+            _ => source_order::walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        match expr {
+            Expr::Lambda(_) => {}
+            Expr::Yield(_) | Expr::YieldFrom(_) => self.generator = true,
+            _ => source_order::walk_expr(self, expr),
+        }
     }
 }
 
