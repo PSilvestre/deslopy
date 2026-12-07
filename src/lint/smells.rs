@@ -53,6 +53,11 @@ fn reported(smell: Smell) -> (Lint, &'static str, &'static str) {
             "its calls are at",
             "take None out of its type, and remove the checks for None",
         ),
+        Smell::DecidedCheck => (
+            Lint::OverValidation,
+            "the same check is at",
+            "the type and the check disagree: if the type is right, remove the check; if a value can break the type, fix the type, or check the value once where it enters the project and give it a type that says so",
+        ),
         Smell::AttributeCheck => (
             Lint::OverValidation,
             "also at",

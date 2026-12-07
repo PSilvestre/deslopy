@@ -131,6 +131,7 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'a, '_, '_> {
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         let place = (self.module.id, self.module.node);
+        self.found.seen.check(expr, self.holder, place, self.resolver);
         let test = (expr, self.condition(expr));
         self.found.switches.test(test, self.function(), place, self.resolver);
         match expr {

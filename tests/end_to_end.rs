@@ -537,6 +537,7 @@ fn a_parameter_that_lets_in_none_that_no_call_passes_is_over_validation() {
         variant_keys("smells", Some("over_validation")),
         [
             "lone-interface jobs.sink.Sink",
+            "over-validation jobs.checks.scale: isinstance(size, int)",
             "over-validation jobs.results.first(return)",
             "over-validation jobs.store.Pool.__init__(name)",
             "over-validation jobs.store.load(limit)"
@@ -546,6 +547,10 @@ fn a_parameter_that_lets_in_none_that_no_call_passes_is_over_validation() {
     assert!(result.stdout.contains("its calls are at src/jobs/runner.py:9:1"));
     assert!(result.stdout.contains(
         "`jobs.results.first` lets its result be None, but its 1 return never gives None"
+    ));
+    // A check of a constant is a switch, and a parameter that lets in None may be None.
+    assert!(result.stdout.contains(
+        "`jobs.checks.scale` checks `isinstance(size, int)`, which the types say is always True"
     ));
 }
 

@@ -270,6 +270,26 @@ impl<'a, 'db> Resolver<'a, 'db> {
         self.type_of(expr).is_none_or(|ty| none.is_assignable_to(db, &environment, ty))
     }
 
+    /// The answer of `check` if ty knows it from the types: its type is `Literal[True]` or
+    /// `Literal[False]`.
+    pub(super) fn answer(&self, check: &Expr) -> Option<bool> {
+        match self.written(self.type_of(check)?).as_str() {
+            "Literal[True]" => Some(true),
+            "Literal[False]" => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Whether ty finds that `expr` has no value: the code that holds it never runs.
+    pub(super) fn unreachable(&self, expr: &Expr) -> bool {
+        self.type_of(expr).is_some_and(|ty| self.written(ty) == "Never")
+    }
+
+    /// Whether ty knows the one value of `expr`: a literal or an enum member, as a constant holds.
+    pub(super) fn constant(&self, expr: &Expr) -> bool {
+        self.type_of(expr).is_some_and(|ty| self.written(ty).starts_with("Literal["))
+    }
+
     /// Whether ty does not know what `expr` is.
     pub(super) fn unknown(&self, expr: &Expr) -> bool {
         self.type_of(expr).is_none_or(|ty| {
@@ -321,6 +341,12 @@ impl<'a, 'db> Resolver<'a, 'db> {
     /// What ty says `node` is.
     pub(super) fn type_of(&self, node: &impl HasType) -> Option<Type<'db>> {
         node.inferred_type(self.model)
+    }
+
+    /// `at` as written, on one line.
+    pub(super) fn written_as(&self, at: impl Ranged) -> String {
+        let source = source_text(self.model.db(), self.model.file());
+        source[at.range()].split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     /// The line of code at `at`, as written.

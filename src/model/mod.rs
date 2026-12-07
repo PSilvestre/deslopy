@@ -193,6 +193,8 @@ pub(crate) enum Smell {
     CompatShim,
     /// A parameter that lets in `None`, which no call passes.
     OverValidation,
+    /// A check whose answer the types give.
+    DecidedCheck,
     /// A check of whether a class of the project has an attribute, which its type says.
     AttributeCheck,
     /// A guard against the failed import of a module that the project always has.

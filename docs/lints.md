@@ -136,6 +136,8 @@ A check for what the project always has:
 
 - a parameter that lets in `None`, which no call in the project passes;
 - a result that lets in `None`, which no `return` gives: each caller's check for `None` is dead;
+- a check whose answer the types give: a comparison, `isinstance`, `issubclass` or `callable` that
+  ty finds always true or always false;
 - `hasattr`, or `getattr` with a default, on a class of the project, which says itself what it
   has;
 - a guard against `ImportError` of a module that `[project] dependencies` requires.
@@ -153,6 +155,11 @@ What it misses:
   `[project] dependencies` requires on all platforms. The environment's `RECORD` files give
   their modules, as `pyyaml` holds `yaml`.
 - A guard of the project's own module is not reported: that module can import an extra.
+- A check is not reported when it compares a constant, as `MODE == "fast"`: that is a switch.
+  Nor is a check of a parameter that lets in `None`, a check in code that ty finds never runs,
+  or an identity other than `is None`.
+- A check holds when a value breaks its type, for example JSON that a cast gives a type. Fix
+  the type, or check the value once where it enters the project.
 
 ## comment-noise
 
