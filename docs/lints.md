@@ -135,6 +135,7 @@ It reads comments, so it can be wrong: "legacy" can be another project's word. A
 A check for what the project always has:
 
 - a parameter that lets in `None`, which no call in the project passes;
+- a result that lets in `None`, which no `return` gives: each caller's check for `None` is dead;
 - `hasattr`, or `getattr` with a default, on a class of the project, which says itself what it
   has;
 - a guard against `ImportError` of a module that `[project] dependencies` requires.
