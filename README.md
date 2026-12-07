@@ -123,6 +123,8 @@ Coding agents, in `AGENTS.md`:
     - `module-cycle`, `tangle`: which layer is each module on?
     - `field-leak`, `shallow-module`: why do these attributes or functions exist? Can a narrow
       interface hide them? Fix the pattern, not each finding.
+- Do not check what a type says. If a value can be invalid, validate it once at the boundary,
+  and give it a type that says so.
 ```
 
 ## Lints
@@ -136,7 +138,7 @@ Coding agents, in `AGENTS.md`:
 | `wide-directory` | A directory of more than 15 Python files and directories. | error |
 | `long-file` | A file of more than 2,000 lines. | error |
 | `compat-shim` | Code that a comment, a `DeprecationWarning` or `@deprecated` keeps for old callers. | error |
-| `over-validation` | A check for a `None`, an attribute or an import that the project always has. | error |
+| `over-validation` | A check for a `None`, an attribute or an import that the project always has, or one whose answer the types give. | error |
 | `comment-noise` | A label that no source defines, decision history, or a comment that names the line under it. | error |
 | `lone-interface` | An abstract class or a `Protocol` that one class of the project implements. | warn |
 | `temporal-interface` | A class whose callers must call its methods in an order. | error |
