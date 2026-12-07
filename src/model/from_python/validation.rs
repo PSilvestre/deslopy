@@ -15,6 +15,14 @@
 //! for `None` guards against nothing. The same functions count. A body that
 //! can run off its end returns `None`, and a generator's result is no value.
 //!
+//! A check whose answer the types give: a comparison, or a call of
+//! `isinstance`, `issubclass` or `callable`, that ty finds always true or
+//! always false. A check of a constant, as `MODE == "fast"`, switches on
+//! configuration, and does not count. Nor does a check in the package's
+//! interface, where callers outside the project can pass any value, a check
+//! of a parameter that lets in `None`, whose type is at fault, or one in code
+//! that ty finds never runs.
+//!
 //! `hasattr(x, "a")` and `getattr(x, "a", default)` on an instance of a class
 //! of the project, or on the class: the class says whether it has `a`. Not
 //! counted: a class that makes attributes (`__getattr__`), one with a base
@@ -41,7 +49,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor};
 use ruff_python_ast::{
-    AnyNodeRef, Comprehension, Expr, ExprCall, ParameterWithDefault, Stmt, StmtFunctionDef, UnaryOp,
+    AnyNodeRef, CmpOp, Comprehension, Expr, ExprCall, ParameterWithDefault, Stmt, StmtFunctionDef,
+    UnaryOp,
 };
 use ruff_text_size::{Ranged, TextSize};
 
@@ -67,6 +76,21 @@ pub(super) struct Seen {
     /// What packages import in their `__init__`: their interface, which code outside the project calls.
     exported: HashSet<ItemId>,
     probes: Vec<Probe>,
+    checks: Vec<Check>,
+}
+
+/// A check whose answer the types give.
+struct Check {
+    /// The function or class whose code holds it.
+    holder: Option<ItemId>,
+    answer: bool,
+    /// The name that it checks for `None`, if it checks a name.
+    subject: Option<String>,
+    module: NodeId,
+    at: (FileId, u32),
+    /// The check, and its line, as written.
+    written: String,
+    quote: String,
 }
 
 /// Classes whose members the project does not show all of.
@@ -262,6 +286,50 @@ impl Seen {
         }
     }
 
+    /// Notes `expr`, in the code of `holder`, if it is a check whose answer the types give.
+    pub(super) fn check(
+        &mut self,
+        expr: &Expr,
+        holder: Option<ItemId>,
+        (file, module): (FileId, NodeId),
+        resolver: &Resolver<'_, '_>,
+    ) {
+        let operands: Vec<&Expr> = match expr {
+            // An identity is no fact of the types, but `is None` is.
+            Expr::Compare(compare)
+                if compare.ops.iter().any(|op| matches!(op, CmpOp::Is | CmpOp::IsNot))
+                    && !compare.operands.iter().any(Expr::is_none_literal_expr) =>
+            {
+                return;
+            }
+            Expr::Compare(compare) => compare.operands.iter().collect(),
+            Expr::Call(call)
+                if matches!(
+                    last_name(&call.func),
+                    Some("isinstance" | "issubclass" | "callable")
+                ) =>
+            {
+                call.arguments.args.iter().collect()
+            }
+            _ => return,
+        };
+        let constant = |operand: &&Expr| {
+            matches!(operand, Expr::Name(_) | Expr::Attribute(_)) && resolver.constant(operand)
+        };
+        // Where ty finds that code never runs, each check of it has an answer.
+        if operands.iter().any(constant)
+            || operands.iter().any(|operand| resolver.unreachable(operand))
+        {
+            return;
+        }
+        let Some(answer) = resolver.answer(expr) else { return };
+        let subject = operands.iter().find_map(|operand| operand.as_name_expr());
+        let subject = subject.map(|name| name.id.to_string());
+        let (at, written) = ((file, resolver.line(expr)), resolver.written_as(expr));
+        let quote = resolver.quote(expr);
+        self.checks.push(Check { holder, answer, subject, module, at, written, quote });
+    }
+
     pub(super) fn export(&mut self, items: Vec<ItemId>) {
         self.exported.extend(items);
     }
@@ -294,7 +362,54 @@ impl Seen {
         };
         let mut findings = self.parameters(model, &kinds);
         findings.extend(self.probes(model, &kinds));
+        findings.extend(self.decided(model));
         findings
+    }
+
+    /// A finding for each check whose answer the types give, outside the package's interface.
+    /// A check for `None` of a parameter that lets it in is honest: a default of `None` under
+    /// a type without it is a fault of the type, not of the check.
+    fn decided(&self, model: &Model) -> Vec<Finding> {
+        let honest = |check: &&Check| {
+            let signature = check.holder.and_then(|holder| self.signatures.get(&holder));
+            let named = |parameter: &Parameter| check.subject.as_deref() == Some(&parameter.name);
+            signature.is_some_and(|signature| signature.optional.iter().any(named))
+        };
+        let exported = |item: ItemId| {
+            let parent = model.items[item.index()].parent;
+            self.exported.contains(&item)
+                || parent.is_some_and(|class| self.exported.contains(&class))
+        };
+        let mut by_key: BTreeMap<String, Vec<&Check>> = BTreeMap::new();
+        let reported = self.checks.iter().filter(|check| !check.holder.is_some_and(exported));
+        for check in reported.filter(|check| !honest(check)) {
+            let holder = check
+                .holder
+                .map_or_else(|| model.tree.display(check.module), |item| model.qualified(item));
+            by_key.entry(format!("{holder}: {}", check.written)).or_default().push(check);
+        }
+        by_key
+            .into_iter()
+            .map(|(key, checks)| {
+                let first = checks[0];
+                let answer = if first.answer { "True" } else { "False" };
+                let holder = key.split(": ").next().unwrap_or_default();
+                Finding {
+                    smell: Smell::DecidedCheck,
+                    message: format!(
+                        "`{holder}` checks `{}`, which the types say is always {answer}",
+                        first.written
+                    ),
+                    key,
+                    module: first.module,
+                    at: first.at,
+                    quote: first.quote.clone(),
+                    also: checks[1..].iter().map(|check| check.at).collect(),
+                    notes: Vec::new(),
+                    kinds: Vec::new(),
+                }
+            })
+            .collect()
     }
 
     /// A finding for each attribute that checks ask a class for, at the first check.
