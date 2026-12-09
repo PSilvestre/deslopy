@@ -540,6 +540,19 @@ fn paid_debt_fails_until_its_line_goes_and_a_fixed_exception_is_named() {
 }
 
 #[test]
+fn a_check_of_one_package_names_no_entry_fixed_and_writes_no_baseline() {
+    // It sees only the package's own findings. A baseline of them would drop the others' debt.
+    let (project, allow, baseline) = listed("baseline-scoped");
+    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/variants/field_leak/real");
+    copy_directory(&real, &project);
+    let scoped = run(&project, &["runqueue.sched", "--allow", &allow, "--baseline", &baseline]);
+    assert_eq!(scoped.code, Some(0));
+    assert!(!scoped.stdout.contains("now fixed"));
+    let update = run(&project, &["runqueue.sched", "--update-baseline", &baseline]);
+    assert_eq!(update.code, Some(2));
+}
+
+#[test]
 fn a_package_or_module_given_limits_the_report_to_what_concerns_it() {
     let project = project("tangle", Some("ring"), "scope");
     let ring = run(&project, &["boot.ring"]);

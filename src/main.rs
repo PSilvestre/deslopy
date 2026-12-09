@@ -83,6 +83,9 @@ A flag's value is the next word, or follows `=`: `--allow=<path>`.
     )
 }
 
+/// The argument that names a package or module to check, as the usage writes it.
+const SCOPE: &str = "<package_or_module>";
+
 /// The flags, and whether each takes a value.
 const FLAGS: [(&str, bool); 7] = [
     ("--allow", true),
@@ -105,6 +108,7 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
             if options.scope.replace(word.to_owned()).is_some() {
                 return Err(format!("unexpected argument '{word}'"));
             }
+            given.push(SCOPE);
             continue;
         }
         let (flag, attached) = word.split_once('=').map_or((word, None), |(f, v)| (f, Some(v)));
@@ -145,6 +149,8 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
         ("--full", "--json"),
         ("--full", "--sarif"),
         ("--full", "--update-baseline"),
+        // A baseline of one package would drop the debt of the others.
+        (SCOPE, "--update-baseline"),
     ];
     match exclusive.into_iter().find(|(a, b)| given.contains(a) && given.contains(b)) {
         Some((a, b)) => Err(format!("'{a}' and '{b}' cannot be given together")),
@@ -218,8 +224,10 @@ fn run(options: Options) -> Result<bool, Error> {
         return Ok(true);
     }
     let mut reported = all;
-    let allowed = allow.map(|allow| allow.sift(&mut reported));
-    let debt = baseline.map(|baseline| baseline.sift(&mut reported));
+    // A check of one package sees only its own findings: it can not tell which entries are fixed.
+    let whole = scope.is_none();
+    let allowed = allow.map(|allow| allow.sift(&mut reported, whole));
+    let debt = baseline.map(|baseline| baseline.sift(&mut reported, whole));
     let passed = format::Passed { allowed, debt };
     let out = match options.format {
         OutputFormat::Text => {
