@@ -20,6 +20,8 @@ def fair(queues: list[RunQueue]) -> bool:
 
 
 def drained(queue: RunQueue) -> bool:
-    # A copy is the reader's own. A read-only type, as `Mapping`, lets the reader change nothing.
+    # A copy is the reader's own. A read-only type, as `Mapping`, lets the reader change nothing,
+    # and nothing can assign a field of a frozen dataclass.
     print(sorted(queue.history), tuple(queue.history), queue.owners[1], queue.waits[0])
+    print(queue.spans[0].sizes)
     return queue.head == len(queue.items)

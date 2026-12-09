@@ -66,7 +66,8 @@ into a model of packages, modules, things and references, and deslop-please's ru
   a frozen dataclass, a named tuple, a tuple or a frozenset of these, or a copy (`.copy()`,
   `list(x)`). A write, or any use of a value that can change, leaks the attribute.
 - Reading a value through a read-only type leaks nothing: an attribute or a property typed
-  `Mapping`, `Sequence`, `AbstractSet` or `Collection`. The type checker stops a write.
+  `Mapping`, `Sequence`, `AbstractSet` or `Collection`, in the class body or on `self`. The type
+  checker stops a write.
 - The module that defines a class, and each module that defines a subclass of it, are insiders
   of the class. Dunder and `@override` methods are not part of an
   interface.
@@ -116,18 +117,23 @@ subclasses: a module hides what it defines.
   knows.
 - Attributes that code makes at run time (`setattr`, `__getattr__`) are not seen.
 - Code that only reaches through an attribute to the members of an object of the project,
-  `holder.part.method()`, is `navigation`, not a leak.
+  `holder.part.method()`, or hands that object to a call, `f(holder.part)`, is `navigation`, not
+  a leak. Handing on a container, `f(queue.items)`, is a leak: the call can change it.
+- Reading a field of a value class, a frozen dataclass or a named tuple, leaks nothing, whatever
+  its type: nothing can assign it.
 
 ## navigation
 
 Code outside a class that reaches through an attribute the class guards to the members of the
-object it holds: `estimator.selector.select(op)`. The object is of a class of the project, which
+object it holds, `estimator.selector.select(op)`, or that hands the object to a call,
+`plan(estimator.selector)`. The object is of a class of the project, which
 guards its own attributes, so this is no leak. But the code depends on how the holder is put
 together. Take the part as the parameter.
 
 - An attribute that code outside also works on is a `field-leak`, and only that is reported.
 - An attribute whose value can be `None` or a union is not a part: reaching through it is work.
-- A part that the code hands on, as `f(holder.part)`, is work too.
+- An attribute that holds a container, a list or a dict, is no part: handing it on is work.
+- A write of the attribute, `holder.part = other`, is work.
 
 ## shallow-module
 

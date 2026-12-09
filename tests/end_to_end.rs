@@ -226,7 +226,7 @@ fn code_that_reaches_through_a_part_to_its_members_navigates() {
     // A call of the clock's method is the clock's business; work on the list of tasks leaks.
     let result = run(&project("field_leak", Some("navigation"), "navigation"), &[]);
     assert!(result.stdout.contains(
-        "warning[navigation]: code outside `RunQueue` reaches through `RunQueue.clock`: 1 place in 1 module"
+        "warning[navigation]: code outside `RunQueue` reaches through `RunQueue.clock`: 2 places in 1 module"
     ));
     assert!(result.stdout.contains("= note: take the part as the parameter"));
     assert_eq!(

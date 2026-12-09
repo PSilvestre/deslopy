@@ -19,9 +19,10 @@
 //!
 //! `navigation`: code outside a class that only reaches through a guarded
 //! attribute, an object of a class of the project, to that object's own
-//! members: `holder.part.method()`. What it does there is the part's
-//! business, so it is no leak; but it depends on how the class is put
-//! together, and it can take the part as its parameter.
+//! members, `holder.part.method()`, or hands the object to a call,
+//! `f(holder.part)`. What happens to the part is the part's business, as its
+//! own class guards it, so it is no leak; but the code depends on how the
+//! holder is put together, and it can take the part as its parameter.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
