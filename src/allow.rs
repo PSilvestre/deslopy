@@ -52,10 +52,11 @@ impl List {
         self.entries.iter().any(|(lint, key)| covers(*lint, key, diagnostic))
     }
 
-    /// Takes the findings that it covers out of `diagnostics`.
-    pub(crate) fn sift(&self, diagnostics: &mut Vec<Diagnostic>) -> Sifted {
+    /// Takes the findings that it covers out of `diagnostics`. Only the findings of the `whole`
+    /// project tell which entries are fixed.
+    pub(crate) fn sift(&self, diagnostics: &mut Vec<Diagnostic>, whole: bool) -> Sifted {
         let fixed = (self.entries.iter())
-            .filter(|(lint, key)| !diagnostics.iter().any(|d| covers(*lint, key, d)))
+            .filter(|(lint, key)| whole && !diagnostics.iter().any(|d| covers(*lint, key, d)))
             .map(|(lint, key)| format!("{} {key}", lint.name()))
             .collect();
         let before = diagnostics.len();
