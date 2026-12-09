@@ -158,6 +158,8 @@ What it misses:
 - A check is not reported when it compares a constant, as `MODE == "fast"`: that is a switch.
   Nor is a check of a parameter that lets in `None`, a check in code that ty finds never runs,
   or an identity other than `is None`.
+- A check in an `except` or `finally` clause of a name that its `try` assigns is not reported:
+  an exception can stop the `try` before the assignment.
 - A check holds when a value breaks its type, for example JSON that a cast gives a type. Fix
   the type, or check the value once where it enters the project.
 

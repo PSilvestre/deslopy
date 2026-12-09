@@ -49,8 +49,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor};
 use ruff_python_ast::{
-    AnyNodeRef, CmpOp, Comprehension, Expr, ExprCall, ParameterWithDefault, Stmt, StmtFunctionDef,
-    UnaryOp,
+    AnyNodeRef, CmpOp, Comprehension, Expr, ExprCall, ExprContext, ParameterWithDefault, Stmt,
+    StmtFunctionDef, UnaryOp,
 };
 use ruff_text_size::{Ranged, TextSize};
 
@@ -289,7 +289,7 @@ impl Seen {
     /// Notes `expr`, in the code of `holder`, if it is a check whose answer the types give.
     pub(super) fn check(
         &mut self,
-        expr: &Expr,
+        (expr, parents): (&Expr, &[AnyNodeRef<'_>]),
         holder: Option<ItemId>,
         (file, module): (FileId, NodeId),
         resolver: &Resolver<'_, '_>,
@@ -317,8 +317,12 @@ impl Seen {
             matches!(operand, Expr::Name(_) | Expr::Attribute(_)) && resolver.constant(operand)
         };
         // Where ty finds that code never runs, each check of it has an answer.
+        let failed = |operand: &&Expr| {
+            operand.as_name_expr().is_some_and(|name| after_failure(name.id.as_str(), parents))
+        };
         if operands.iter().any(constant)
             || operands.iter().any(|operand| resolver.unreachable(operand))
+            || operands.iter().any(failed)
         {
             return;
         }
@@ -991,6 +995,41 @@ fn ends(body: &[Stmt]) -> bool {
                 })
         }
         _ => false,
+    }
+}
+
+/// Whether `parents` hold an `except` or a `finally` clause of a `try` whose body assigns
+/// `name`. ty finds `name` there as the body leaves it at its end, but an exception can stop
+/// the body before the assignment.
+fn after_failure(name: &str, parents: &[AnyNodeRef<'_>]) -> bool {
+    parents.windows(2).any(|pair| {
+        let [AnyNodeRef::StmtTry(attempt), inner] = pair else { return false };
+        let cleanup = matches!(inner, AnyNodeRef::ExceptHandlerExceptHandler(_))
+            || attempt.finalbody.iter().any(|stmt| stmt.range() == inner.range());
+        if !cleanup {
+            return false;
+        }
+        let mut assigns = Assigns { name, found: false };
+        assigns.visit_body(&attempt.body);
+        assigns.found
+    })
+}
+
+/// Whether code assigns `name`.
+struct Assigns<'n> {
+    name: &'n str,
+    found: bool,
+}
+
+impl<'a> SourceOrderVisitor<'a> for Assigns<'_> {
+    fn visit_expr(&mut self, expr: &'a Expr) {
+        if let Expr::Name(bound) = expr
+            && bound.ctx == ExprContext::Store
+            && bound.id.as_str() == self.name
+        {
+            self.found = true;
+        }
+        source_order::walk_expr(self, expr);
     }
 }
 
