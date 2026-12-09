@@ -26,8 +26,8 @@ uvx deslopy                 # run it once, install nothing
 ## Usage
 
 ```text
-deslopy [PACKAGE.MODULE] [--allow FILE] [--update-allow FILE] [--json | --sarif] [--full]
-        [--python PATH]
+deslopy [PACKAGE.MODULE] [--allow FILE] [--baseline FILE] [--update-baseline FILE]
+        [--json | --sarif] [--full] [--python PATH]
 ```
 
 ```text
@@ -58,17 +58,23 @@ deslopy: 7 errors, 2 warnings, well done!
 
 ## Adoption
 
-On an existing project, record the current findings once. Then fail only on new ones:
+On an existing project, record the current findings once as a baseline. Then fail only on new
+ones:
 
 ```sh
-deslopy --update-allow .deslopy.allow   # write the baseline, then commit it
-deslopy --allow .deslopy.allow          # fails on new findings only
+deslopy --update-baseline .deslopy.baseline   # write the baseline, then commit it
+deslopy --baseline .deslopy.baseline          # fails on new findings only
 ```
 
-- An allowed entry whose finding is gone is named, so that you can remove its line.
-- `--update-allow` keeps the file's comments and order. It removes the entries that are gone,
-  and adds the new findings at the end.
-- A smaller circle than an allowed one is not new. An allowed warning is not shown.
+Two lists pass findings. Each holds one `<lint> <key>` per line, with `#` comments.
+
+- The baseline holds known debt. It only shrinks: an entry whose finding is gone fails the
+  check until you remove its line, or run `--update-baseline` again.
+- The allow file holds exceptions: findings where deslopy is wrong for the code. Each entry needs
+  a reason, a comment above its block, which holds until the next blank line. No command writes
+  it. `--update-baseline` leaves out what `--allow` passes.
+- The summary counts the new findings, those in the baseline, and those allowed.
+- A smaller circle than a listed one is not new. A listed warning is not shown.
 
 Set a lint to `error`, `warn` or `off` in `pyproject.toml`. An error fails the check, and a
 warning does not. The same file sets the limits that the lints count against:
@@ -92,13 +98,13 @@ long-file.lines = 3000
   rev: v0.3.0
   hooks:
     - id: deslopy
-      args: [--allow, .deslopy.allow]
+      args: [--allow, .deslopy.allow, --baseline, .deslopy.baseline]
 # Or the wheel from PyPI.
 - repo: local
   hooks:
     - id: deslopy
       name: deslopy
-      entry: deslopy --allow .deslopy.allow
+      entry: deslopy --allow .deslopy.allow --baseline .deslopy.baseline
       language: python
       additional_dependencies: [deslopy]
       pass_filenames: false
@@ -112,7 +118,7 @@ GitHub Actions:
   with:
     fetch-depth: 0   # the history ranks the findings
 - uses: astral-sh/setup-uv@v7
-- run: uv sync && uvx deslopy --allow .deslopy.allow
+- run: uv sync && uvx deslopy --allow .deslopy.allow --baseline .deslopy.baseline
 ```
 
 Coding agents, in `AGENTS.md`:

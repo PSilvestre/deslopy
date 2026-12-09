@@ -1,5 +1,11 @@
-//! Plain-text allowlist for existing architectural debt.
-//! One `<lint> <key>` per line, with comments. Fixing an allowed entry never fails the check.
+//! Two plain-text lists of findings that the check passes, one `<lint> <key>` per line, with
+//! comments.
+//!
+//! - An allow file holds exceptions: findings where the lint is wrong for the code. Each entry
+//!   needs a reason: a comment above its block, which holds until the next blank line. No
+//!   command writes it: a person checks each finding.
+//! - A baseline holds known debt. `--update-baseline` writes it. Debt only shrinks: an entry
+//!   whose finding is gone fails the check until its line is removed.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -10,97 +16,96 @@ use crate::{Error, TOOL};
 /// A lint, and the key of a finding of it.
 type Entry = (Lint, String);
 
-pub(crate) struct AllowList {
+pub(crate) struct List {
+    path: String,
     entries: BTreeSet<Entry>,
 }
 
-/// What `--update-allow` changed, as `<lint> <key>` lines.
-pub(crate) struct Changes {
-    pub(crate) entries: usize,
-    pub(crate) removed: Vec<String>,
-    pub(crate) added: Vec<String>,
+/// What a list took out of a run's findings.
+pub(crate) struct Sifted {
+    pub(crate) path: String,
+    /// How many findings it covers.
+    pub(crate) covered: usize,
+    /// Its entries whose finding is gone, as `<lint> <key>` lines.
+    pub(crate) fixed: Vec<String>,
 }
 
-impl AllowList {
-    pub(crate) fn read(path: &Path) -> Result<AllowList, Error> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
-        let entries = lines(&text, path)?.into_iter().filter_map(|(_, entry)| entry).collect();
-        Ok(AllowList { entries })
+impl List {
+    /// The exceptions at `path`. An entry with no reason is an error.
+    pub(crate) fn allow(path: &Path) -> Result<List, Error> {
+        List::read(path, true)
     }
 
-    pub(crate) fn is_allowed(&self, diagnostic: &Diagnostic) -> bool {
+    /// The known debt at `path`.
+    pub(crate) fn baseline(path: &Path) -> Result<List, Error> {
+        List::read(path, false)
+    }
+
+    fn read(path: &Path, reasons: bool) -> Result<List, Error> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
+        let entries = entries(&text, path, reasons)?;
+        Ok(List { path: path.display().to_string(), entries })
+    }
+
+    pub(crate) fn covers(&self, diagnostic: &Diagnostic) -> bool {
         self.entries.iter().any(|(lint, key)| covers(*lint, key, diagnostic))
     }
 
-    /// Allowed entries that are no longer present in `diagnostics`, as `<lint> <key>` lines.
-    pub(crate) fn fixed(&self, diagnostics: &[Diagnostic]) -> Vec<String> {
-        (self.entries.iter())
+    /// Takes the findings that it covers out of `diagnostics`.
+    pub(crate) fn sift(&self, diagnostics: &mut Vec<Diagnostic>) -> Sifted {
+        let fixed = (self.entries.iter())
             .filter(|(lint, key)| !diagnostics.iter().any(|d| covers(*lint, key, d)))
             .map(|(lint, key)| format!("{} {key}", lint.name()))
-            .collect()
+            .collect();
+        let before = diagnostics.len();
+        diagnostics.retain(|diagnostic| !self.covers(diagnostic));
+        Sifted { path: self.path.clone(), covered: before - diagnostics.len(), fixed }
     }
 }
 
-/// Makes the allowlist at `path` allow `diagnostics` and no more. It keeps
-/// each comment and each entry that a diagnostic has as its key, in place;
-/// it removes the other entries, and adds the new keys at the end.
-pub(crate) fn update(path: &Path, diagnostics: &[Diagnostic]) -> Result<Changes, Error> {
+/// Writes `diagnostics` to the baseline at `path`, sorted, and gives how many it wrote.
+pub(crate) fn write_baseline(path: &Path, diagnostics: &[&Diagnostic]) -> Result<usize, Error> {
     let failed = |e: std::io::Error| Error::new(format!("{}: {e}", path.display()));
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => format!(
-            "# Existing architectural debt suppressed by `{TOOL} --allow`.\n\
-             # Fixing an entry here never fails CI; new issues not listed here fail.\n",
-        ),
-        Err(e) => return Err(failed(e)),
-    };
-    let mut found: BTreeSet<Entry> = diagnostics.iter().map(|d| (d.lint, d.key.clone())).collect();
-    let (mut kept, mut removed, mut entries) = (Vec::new(), Vec::new(), 0);
-    // Whether the last line kept is an entry: the new ones then come after a blank line.
-    let mut after_entry = false;
-    for (line, entry) in lines(&text, path)? {
-        match entry {
-            Some(entry) if !found.remove(&entry) => removed.push(line.trim().to_owned()),
-            _ => {
-                after_entry = entry.is_some();
-                entries += usize::from(after_entry);
-                kept.push(line);
-            }
-        }
-    }
-    let added: Vec<String> =
-        found.iter().map(|(lint, key)| format!("{} {key}", lint.name())).collect();
-    if after_entry && !added.is_empty() {
-        kept.push("");
-    }
-    kept.extend(added.iter().map(String::as_str));
+    let entries: BTreeSet<String> =
+        diagnostics.iter().map(|d| format!("{} {}\n", d.lint.name(), d.key)).collect();
+    let text = format!(
+        "# Known debt for `{TOOL} --baseline`, written by `{TOOL} --update-baseline`.\n\
+         # Fix an entry, then remove its line: the check fails until it is gone.\n{}",
+        entries.iter().map(String::as_str).collect::<String>()
+    );
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(failed)?;
     }
-    std::fs::write(path, kept.join("\n") + "\n").map_err(failed)?;
-    Ok(Changes { entries: entries + added.len(), removed, added })
+    std::fs::write(path, text).map_err(failed)?;
+    Ok(entries.len())
 }
 
-/// The lines of `text`, the allowlist at `path`, each with its entry if it is one.
-fn lines<'t>(text: &'t str, path: &Path) -> Result<Vec<(&'t str, Option<Entry>)>, Error> {
-    let invalid =
-        |at: usize| Error::new(format!("{}:{at}: invalid allowlist entry", path.display()));
-    let mut lines = Vec::new();
+/// The entries of `text`, the list at `path`. With `reasons`, each needs a comment above its
+/// block.
+fn entries(text: &str, path: &Path, reasons: bool) -> Result<BTreeSet<Entry>, Error> {
+    let invalid = |at: usize, why: &str| Error::new(format!("{}:{at}: {why}", path.display()));
+    let mut entries = BTreeSet::new();
+    let mut reason = false;
     for (index, line) in text.lines().enumerate() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
-            lines.push((line, None));
+            reason = !trimmed.is_empty();
             continue;
         }
-        let (lint, key) = trimmed.split_once(' ').ok_or_else(|| invalid(index + 1))?;
-        let lint = Lint::parse(lint).ok_or_else(|| invalid(index + 1))?;
-        if key.trim().is_empty() {
-            return Err(invalid(index + 1));
+        let entry = trimmed.split_once(' ').and_then(|(lint, key)| {
+            Some((Lint::parse(lint)?, key.trim().to_owned())).filter(|(_, key)| !key.is_empty())
+        });
+        let entry = entry.ok_or_else(|| invalid(index + 1, "invalid entry"))?;
+        if reasons && !reason {
+            return Err(invalid(
+                index + 1,
+                "an allowed entry needs a reason: a comment above its block; put known debt in a baseline",
+            ));
         }
-        lines.push((line, Some((lint, key.trim().to_owned()))));
+        entries.insert(entry);
     }
-    Ok(lines)
+    Ok(entries)
 }
 
 /// Whether the entry `lint key` allows `diagnostic`. Shrinking an allowed
