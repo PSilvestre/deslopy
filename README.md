@@ -69,10 +69,13 @@ deslopy --baseline .deslopy.baseline          # fails on new findings only
 Two lists pass findings. Each holds one `<lint> <key>` per line, with `#` comments.
 
 - The baseline holds known debt. It only shrinks: an entry whose finding is gone fails the
-  check until you remove its line, or run `--update-baseline` again.
+  check until you remove its line, or run `--update-baseline` again. A check of one package
+  sees only its own findings, so it names no entry fixed.
 - The allow file holds exceptions: findings where deslopy is wrong for the code. Each entry needs
   a reason, a comment above its block, which holds until the next blank line. No command writes
-  it. `--update-baseline` leaves out what `--allow` passes.
+  it. `--update-baseline` leaves out what `--allow` passes. Add `--allow .deslopy.allow` to
+  each command when you have one.
+- From 0.3, rename `.deslopy.allow` to `.deslopy.baseline`: it holds debt, not exceptions.
 - The summary counts the new findings, those in the baseline, and those allowed.
 - A smaller circle than a listed one is not new. A listed warning is not shown.
 
@@ -98,13 +101,13 @@ long-file.lines = 3000
   rev: v0.3.0
   hooks:
     - id: deslopy
-      args: [--allow, .deslopy.allow, --baseline, .deslopy.baseline]
+      args: [--baseline, .deslopy.baseline]
 # Or the wheel from PyPI.
 - repo: local
   hooks:
     - id: deslopy
       name: deslopy
-      entry: deslopy --allow .deslopy.allow --baseline .deslopy.baseline
+      entry: deslopy --baseline .deslopy.baseline
       language: python
       additional_dependencies: [deslopy]
       pass_filenames: false
@@ -118,7 +121,7 @@ GitHub Actions:
   with:
     fetch-depth: 0   # the history ranks the findings
 - uses: astral-sh/setup-uv@v7
-- run: uv sync && uvx deslopy --allow .deslopy.allow --baseline .deslopy.baseline
+- run: uv sync && uvx deslopy --baseline .deslopy.baseline
 ```
 
 Coding agents, in `AGENTS.md`:
