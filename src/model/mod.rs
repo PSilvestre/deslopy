@@ -170,10 +170,11 @@ pub(crate) enum Read {
     Works,
     /// It only reads a value that it can not change: an immutable one (a
     /// number, text, `None`, or a tuple of these), one of a read-only type
-    /// (`Mapping`), or a copy that it takes.
+    /// (`Mapping`), a field of a value class, or a copy that it takes.
     Copies,
     /// It reaches through an object of a class of the project to one of
-    /// that object's members: `holder.part.method()`.
+    /// that object's members, `holder.part.method()`, or hands the object
+    /// to a call, `f(holder.part)`.
     Navigates,
 }
 

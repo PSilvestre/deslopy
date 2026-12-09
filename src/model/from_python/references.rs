@@ -236,6 +236,12 @@ impl<'a> Walk<'a, '_, '_> {
         if writes || item.parent.is_none() {
             return Read::Works;
         }
+        // A value class's fields are its value: nothing can change them.
+        if item.kind == ItemKind::Field
+            && item.parent.is_some_and(|class| self.resolver.value_class(class))
+        {
+            return Read::Copies;
+        }
         let mut above = self.parents.len();
         let mut held = ExprRef::from(expr);
         if item.kind == ItemKind::Function
@@ -244,13 +250,13 @@ impl<'a> Walk<'a, '_, '_> {
             held = ExprRef::Call(call);
             above -= 1;
         }
-        let (reached, copied) = around(held.range(), &self.parents[..above]);
-        if copied || self.resolver.immutable(held) {
-            Read::Copies
-        } else if reached.is_some() && self.resolver.project_object(held) {
-            Read::Navigates
-        } else {
-            Read::Works
+        match around(held.range(), &self.parents[..above]) {
+            Around::Copies => Read::Copies,
+            _ if self.resolver.immutable(held) => Read::Copies,
+            Around::Reaches | Around::Hands if self.resolver.project_object(held) => {
+                Read::Navigates
+            }
+            _ => Read::Works,
         }
     }
 
@@ -286,19 +292,33 @@ impl<'a> Walk<'a, '_, '_> {
     }
 }
 
-/// What the code around `held`, which `parents` hold, does with its value: the member that it
-/// reaches, if it reaches one, and whether it takes a copy.
-fn around<'a>(held: TextRange, parents: &[AnyNodeRef<'a>]) -> (Option<&'a str>, bool) {
+/// What the code around a value does with it.
+enum Around {
+    /// It takes a copy: `x.copy()`, `list(x)`.
+    Copies,
+    /// It reaches one of the value's members: `x.method()`.
+    Reaches,
+    /// It hands the value to a call: `f(x)`.
+    Hands,
+    Other,
+}
+
+/// What the code around `held`, which `parents` hold, does with its value.
+fn around(held: TextRange, parents: &[AnyNodeRef<'_>]) -> Around {
     let parent = |up: usize| parents.len().checked_sub(up).map(|at| parents[at]);
     match parent(1) {
         Some(AnyNodeRef::ExprAttribute(attribute)) if attribute.value.range() == held => {
-            (Some(attribute.attr.as_str()), attribute.attr.as_str() == "copy")
+            if attribute.attr.as_str() == "copy" {
+                Around::Copies
+            } else {
+                Around::Reaches
+            }
         }
-        Some(AnyNodeRef::Arguments(_)) => (
-            None,
-            matches!(parent(2), Some(AnyNodeRef::ExprCall(call)) if copies_its_argument(call, held)),
-        ),
-        _ => (None, false),
+        Some(AnyNodeRef::Arguments(_)) if matches!(parent(2), Some(AnyNodeRef::ExprCall(call)) if copies_its_argument(call, held)) => {
+            Around::Copies
+        }
+        Some(AnyNodeRef::Arguments(_) | AnyNodeRef::Keyword(_)) => Around::Hands,
+        _ => Around::Other,
     }
 }
 

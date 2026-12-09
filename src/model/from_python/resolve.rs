@@ -318,6 +318,12 @@ impl<'a, 'db> Resolver<'a, 'db> {
         self.defining(expr, is_class)
     }
 
+    /// Whether `class` is a value class of the project: a frozen dataclass, an enum or a named
+    /// tuple.
+    pub(super) fn value_class(&self, class: ItemId) -> bool {
+        self.values.iter().any(|site| self.sites.get(site) == Some(&class))
+    }
+
     /// Whether the value of `expr` is an object of a class of the project.
     pub(super) fn project_object(&self, expr: ExprRef<'_>) -> bool {
         let site = self.type_of(&expr).and_then(|ty| self.site(ty, is_class));

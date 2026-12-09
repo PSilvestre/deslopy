@@ -21,8 +21,18 @@ class Mode:
     fair: bool
 
 
+@dataclass(frozen=True)
+class Span:
+    lower: int
+    sizes: list[int]
+
+    def count(self, block: int) -> int:
+        return self.lower + block * len(self.sizes)
+
+
 class RunQueue:
     ordered = order.ordered
+    owners: Mapping[int, str]
 
     def __init__(self, limit: int, on_done: Callable[[int], None]) -> None:
         self.items: list[int] = []
@@ -37,7 +47,8 @@ class RunQueue:
         self.slots: tuple[Slot, ...] = ()
         self.policies: frozenset[Policy] = frozenset()
         self.weight = cache(self._weight)
-        self.owners: Mapping[int, str] = {}
+        self.owners = {}
+        self.spans: Mapping[int, Span] = {}
         self._waits: list[int] = []
 
     @property
@@ -46,7 +57,7 @@ class RunQueue:
 
     def full(self) -> bool:
         self.history.append(len(self.items))
-        self._waits.append(len(self.owners))
+        self._waits.append(len(self.owners) + self.spans[0].count(0))
         return len(self.items) - self.head >= self.limit
 
     def _weight(self, task: int) -> int:
