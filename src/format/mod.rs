@@ -10,16 +10,34 @@ use std::io::IsTerminal;
 use serde_json::{Value, json};
 
 use crate::TOOL;
+use crate::allow::Sifted;
 use crate::levels::{Level, Levels};
 use crate::lint::{Diagnostic, counted};
+
+/// What the allow file and the baseline passed.
+pub(crate) struct Passed {
+    pub(crate) allowed: Option<Sifted>,
+    pub(crate) debt: Option<Sifted>,
+}
+
+impl Passed {
+    /// The baseline entries whose finding is gone: each fails the check.
+    fn paid(&self) -> &[String] {
+        self.debt.as_ref().map_or(&[], |debt| &debt.fixed)
+    }
+}
+
+/// Whether the check passes: no error, and no baseline entry whose finding is gone.
+pub(crate) fn passes(diagnostics: &[Diagnostic], levels: &Levels, passed: &Passed) -> bool {
+    passed.paid().is_empty() && diagnostics.iter().all(|d| levels.of(d.lint) != Level::Error)
+}
 
 /// The first `shown` of `diagnostics`, and a count of them all.
 pub(crate) fn render(
     diagnostics: &[Diagnostic],
     shown: usize,
     levels: &Levels,
-    fixed_allowed: &[String],
-    allow_path: Option<&str>,
+    passed: &Passed,
 ) -> String {
     let paint = Paint(stdout_has_color());
     let mut out = String::new();
@@ -44,18 +62,7 @@ pub(crate) fn render(
         out.push('\n');
     }
 
-    if !fixed_allowed.is_empty()
-        && let Some(path) = allow_path
-    {
-        let count = fixed_allowed.len();
-        let (noun, are) = if count == 1 { ("entry", "is") } else { ("entries", "are") };
-        let _ = writeln!(
-            out,
-            "{} {count} allowed {noun} in {path} {are} now fixed (run `{TOOL} --update-allow {path}` to tighten it):",
-            paint.bold("note:")
-        );
-        out.extend(fixed_allowed.iter().map(|entry| format!("  - {entry}\n")));
-    }
+    out.push_str(&fixed(passed, &paint));
 
     if diagnostics.len() > shown {
         let count = diagnostics.len();
@@ -71,11 +78,40 @@ pub(crate) fn render(
         0 => String::new(),
         count => format!(", {}", paint.level(Level::Warn, &counted(count, "warning"))),
     };
+    let lists: String = [(&passed.debt, "in the baseline"), (&passed.allowed, "allowed")]
+        .into_iter()
+        .filter_map(|(list, what)| Some(format!("; {} {what}", list.as_ref()?.covered)))
+        .collect();
+    let errors = errors + passed.paid().len();
     if errors == 0 {
-        let _ = writeln!(out, "{TOOL}: {}{warnings}", paint.ok("ok"));
+        let _ = writeln!(out, "{TOOL}: {}{warnings}{lists}", paint.ok("ok"));
     } else {
         let count = paint.error(&counted(errors, "error"));
-        let _ = writeln!(out, "{TOOL}: {count}{warnings}, well done!");
+        let _ = writeln!(out, "{TOOL}: {count}{warnings}{lists}, well done!");
+    }
+    out
+}
+
+/// The entries of the lists whose finding is gone: a note for the allow file, and an error for
+/// the baseline, which only shrinks.
+fn fixed(passed: &Passed, paint: &Paint) -> String {
+    let mut out = String::new();
+    // The allow file is a note: no command writes it. The baseline fails until it shrinks.
+    let lists = [
+        (&passed.allowed, paint.bold("note:"), "allowed", None),
+        (&passed.debt, paint.error("error:"), "baseline", Some("--update-baseline")),
+    ];
+    for (list, level, what, update) in lists {
+        let Some(list) = list.as_ref().filter(|list| !list.fixed.is_empty()) else { continue };
+        let (count, path) = (list.fixed.len(), &list.path);
+        let (noun, are) = if count == 1 { ("entry", "is") } else { ("entries", "are") };
+        let update =
+            update.map_or(String::new(), |flag| format!(", or run `{TOOL} {flag} {path}`"));
+        let _ = writeln!(
+            out,
+            "{level} {count} {what} {noun} in {path} {are} now fixed: remove the lines{update}"
+        );
+        out.extend(list.fixed.iter().map(|entry| format!("  - {entry}\n")));
     }
     out
 }
@@ -93,25 +129,23 @@ fn stdout_has_color() -> bool {
     }
 }
 
-pub(crate) fn render_json(
-    diagnostics: &[Diagnostic],
-    levels: &Levels,
-    fixed_allowed: &[String],
-    allow_path: Option<&str>,
-) -> String {
-    let ok = diagnostics.iter().all(|d| levels.of(d.lint) != Level::Error);
+pub(crate) fn render_json(diagnostics: &[Diagnostic], levels: &Levels, passed: &Passed) -> String {
+    let ok = passes(diagnostics, levels, passed);
     let diagnostics: Vec<Value> =
         diagnostics.iter().map(|diagnostic| diagnostic_json(diagnostic, levels)).collect();
-    let mut out = json!({
+    let list = |list: &Option<Sifted>| {
+        list.as_ref().map_or(
+            Value::Null,
+            |list| json!({ "path": list.path, "covered": list.covered, "fixed": list.fixed }),
+        )
+    };
+    let out = json!({
         "ok": ok,
         "count": diagnostics.len(),
-        "fixed_allowed": fixed_allowed.len(),
-        "fixed_entries": fixed_allowed,
+        "allow": list(&passed.allowed),
+        "baseline": list(&passed.debt),
         "diagnostics": diagnostics,
     });
-    if let Some(path) = allow_path {
-        out["allow_path"] = json!(path);
-    }
     serde_json::to_string_pretty(&out).expect("diagnostics serialize to JSON") + "\n"
 }
 

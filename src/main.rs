@@ -15,7 +15,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use allow::AllowList;
+use allow::List;
 use levels::{Level, Levels};
 use limits::Limit;
 
@@ -48,7 +48,8 @@ enum OutputFormat {
 struct Options {
     scope: Option<String>,
     allow: Option<PathBuf>,
-    update_allow: Option<PathBuf>,
+    baseline: Option<PathBuf>,
+    update_baseline: Option<PathBuf>,
     format: OutputFormat,
     full: bool,
     python: Option<PathBuf>,
@@ -57,16 +58,18 @@ struct Options {
 fn usage() -> String {
     format!(
         "\
-usage: {TOOL} [package_or_module] [--allow <path>] [--update-allow <path>]
-       [--json | --sarif] [--full] [--python <path>]
+usage: {TOOL} [package_or_module] [--allow <path>] [--baseline <path>]
+       [--update-baseline <path>] [--json | --sarif] [--full] [--python <path>]
 
 Runs the lints on the Python project: the closest directory with a
 pyproject.toml.
 
 options:
   <package_or_module>          check only one package or module (e.g. my_package.io)
-  --allow <path>               suppress listed existing debt; new errors still fail
-  --update-allow <path>        write current diagnostics to <path>
+  --allow <path>               pass the listed exceptions, each with a reason above it
+  --baseline <path>            pass the listed known debt; an entry whose finding
+                               is gone fails, until its line is removed
+  --update-baseline <path>     write the findings that --allow does not pass to <path>
   --json                       write diagnostics as JSON to stdout
   --sarif                      write diagnostics as SARIF 2.1.0 to stdout
   --full                       show all reports, not only those that matter most
@@ -81,9 +84,10 @@ A flag's value is the next word, or follows `=`: `--allow=<path>`.
 }
 
 /// The flags, and whether each takes a value.
-const FLAGS: [(&str, bool); 6] = [
+const FLAGS: [(&str, bool); 7] = [
     ("--allow", true),
-    ("--update-allow", true),
+    ("--baseline", true),
+    ("--update-baseline", true),
     ("--json", false),
     ("--sarif", false),
     ("--full", false),
@@ -124,7 +128,8 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
         }
         match flag {
             "--allow" => options.allow = Some(PathBuf::from(value)),
-            "--update-allow" => options.update_allow = Some(PathBuf::from(value)),
+            "--baseline" => options.baseline = Some(PathBuf::from(value)),
+            "--update-baseline" => options.update_baseline = Some(PathBuf::from(value)),
             "--json" => options.format = OutputFormat::Json,
             "--sarif" => options.format = OutputFormat::Sarif,
             "--full" => options.full = true,
@@ -134,12 +139,12 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
     }
     let exclusive = [
         ("--json", "--sarif"),
-        ("--allow", "--update-allow"),
-        ("--json", "--update-allow"),
-        ("--sarif", "--update-allow"),
+        ("--baseline", "--update-baseline"),
+        ("--json", "--update-baseline"),
+        ("--sarif", "--update-baseline"),
         ("--full", "--json"),
         ("--full", "--sarif"),
-        ("--full", "--update-allow"),
+        ("--full", "--update-baseline"),
     ];
     match exclusive.into_iter().find(|(a, b)| given.contains(a) && given.contains(b)) {
         Some((a, b)) => Err(format!("'{a}' and '{b}' cannot be given together")),
@@ -191,6 +196,8 @@ fn run(options: Options) -> Result<bool, Error> {
     limits::read(&project).map_err(failed)?;
     let asked = history::asked(&project).map_err(failed)?;
     let log = history::start(&root, asked)?;
+    let allow = options.allow.as_deref().map(List::allow).transpose()?;
+    let baseline = options.baseline.as_deref().map(List::baseline).transpose()?;
     let scope = options.scope.as_deref();
     let mut model = model::build(&root, &project, options.python.as_deref(), scope)?;
     let history = log.read(&mut model)?;
@@ -203,40 +210,25 @@ fn run(options: Options) -> Result<bool, Error> {
     // most. Equals keep the order of the lint.
     all.sort_by_key(|d| (levels.of(d.lint), d.lint, Reverse(d.weight)));
 
-    if let Some(path) = options.update_allow {
-        let changes = allow::update(&path, &all)?;
-        let (removed, added) = (changes.removed.len(), changes.added.len());
-        eprintln!(
-            "{TOOL}: wrote {} entries to {}: {removed} removed, {added} added",
-            changes.entries,
-            path.display()
-        );
-        let removed = changes.removed.iter().map(|line| ('-', line));
-        for (sign, line) in removed.chain(changes.added.iter().map(|line| ('+', line))) {
-            eprintln!("  {sign} {line}");
-        }
+    if let Some(path) = options.update_baseline {
+        let debt: Vec<&lint::Diagnostic> =
+            all.iter().filter(|d| !allow.as_ref().is_some_and(|allow| allow.covers(d))).collect();
+        let count = allow::write_baseline(&path, &debt)?;
+        eprintln!("{TOOL}: wrote {count} entries to {}", path.display());
         return Ok(true);
     }
-
-    let (reported, fixed_allowed, allow_shown) = match &options.allow {
-        Some(path) => {
-            let allow = AllowList::read(path)?;
-            let fixed = allow.fixed(&all);
-            let active: Vec<_> = all.into_iter().filter(|d| !allow.is_allowed(d)).collect();
-            (active, fixed, Some(path.display().to_string()))
-        }
-        None => (all, Vec::new(), None),
-    };
-
-    let allow_shown = allow_shown.as_deref();
+    let mut reported = all;
+    let allowed = allow.map(|allow| allow.sift(&mut reported));
+    let debt = baseline.map(|baseline| baseline.sift(&mut reported));
+    let passed = format::Passed { allowed, debt };
     let out = match options.format {
         OutputFormat::Text => {
             let shown = if options.full { usize::MAX } else { Limit::Shown.get() };
-            format::render(&reported, shown, &levels, &fixed_allowed, allow_shown)
+            format::render(&reported, shown, &levels, &passed)
         }
-        OutputFormat::Json => format::render_json(&reported, &levels, &fixed_allowed, allow_shown),
+        OutputFormat::Json => format::render_json(&reported, &levels, &passed),
         OutputFormat::Sarif => format::render_sarif(&reported, &levels),
     };
     print!("{out}");
-    Ok(!reported.iter().any(|diagnostic| levels.of(diagnostic.lint) == Level::Error))
+    Ok(format::passes(&reported, &levels, &passed))
 }

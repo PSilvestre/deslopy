@@ -71,10 +71,10 @@ fn run(directory: &Path, arguments: &[&str]) -> Run {
 
 /// Each `<lint> <key>` that `deslopy` reports in `project`, sorted.
 fn keys(project: &Path) -> Vec<String> {
-    let allow = project.with_extension("keys");
-    let update = run(project, &["--update-allow", allow.to_str().unwrap()]);
+    let baseline = project.with_extension("keys");
+    let update = run(project, &["--update-baseline", baseline.to_str().unwrap()]);
     assert_eq!(update.code, Some(0));
-    let mut keys: Vec<String> = std::fs::read_to_string(&allow)
+    let mut keys: Vec<String> = std::fs::read_to_string(&baseline)
         .unwrap()
         .lines()
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
@@ -128,7 +128,7 @@ fn json_output_reports_diagnostics() {
     let value: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
     assert_eq!(value["ok"], true);
     assert_eq!(value["count"], 0);
-    assert_eq!(value["fixed_allowed"], 0);
+    assert_eq!(value["baseline"], serde_json::Value::Null);
     assert_eq!(value["diagnostics"], serde_json::json!([]));
 
     let result = run(&project("field_leak", None, "json-field-leak"), &["--json"]);
@@ -482,55 +482,61 @@ const HEAD: &str = "field-leak runqueue.queue.ring.RunQueue.head";
 const ITEMS: &str = "field-leak runqueue.queue.ring.RunQueue.items";
 
 #[test]
-fn the_allow_file_suppresses_only_existing_entries_and_notes_what_is_fixed() {
-    let project = project("field_leak", None, "allow");
+fn an_allowed_entry_needs_a_reason_above_its_block() {
+    let project = project("field_leak", None, "allow-reason");
     let allow = project.with_extension("allow");
-    let allow = allow.to_str().unwrap();
-    assert_eq!(run(&project, &["--update-allow", allow]).code, Some(0));
-    let allowed = run(&project, &["--allow", allow]);
-    assert_eq!(allowed.code, Some(0));
-    assert!(allowed.stdout.contains(&format!("{TOOL}: ok")));
+    std::fs::write(&allow, format!("# the tests read it\n{HEAD}\n\n{ITEMS}\n")).unwrap();
+    let unreasoned = run(&project, &["--allow", allow.to_str().unwrap()]);
+    assert_eq!(unreasoned.code, Some(2));
+    assert!(unreasoned.stderr.contains(":4: an allowed entry needs a reason"));
+}
 
-    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/variants/field_leak/real");
-    copy_directory(&real, &project);
-    let fixed = run(&project, &["--allow", allow]);
-    assert_eq!(fixed.code, Some(0));
-    assert!(fixed.stdout.contains("2 allowed entries"));
-    // Each entry that is fixed is named.
-    assert!(fixed.stdout.contains("\n  - field-leak runqueue.queue.ring.RunQueue.head\n"));
+/// A copy of the field-leak project whose allow file passes `RunQueue.head`, and whose
+/// baseline, which `--update-baseline` writes, holds the rest: its allow file and baseline.
+fn listed(test: &str) -> (PathBuf, String, String) {
+    let project = project("field_leak", None, test);
+    let path = |extension: &str| project.with_extension(extension).to_str().unwrap().to_owned();
+    let (allow, baseline) = (path("allow"), path("baseline"));
+    std::fs::write(&allow, format!("# the tests read it\n{HEAD}\n")).unwrap();
+    assert_eq!(run(&project, &["--allow", &allow, "--update-baseline", &baseline]).code, Some(0));
+    (project, allow, baseline)
+}
+
+#[test]
+fn the_baseline_takes_what_the_allow_file_does_not_pass_and_new_findings_fail() {
+    let (project, allow, baseline) = listed("baseline");
+    let written = std::fs::read_to_string(&baseline).unwrap();
+    assert!(written.contains(ITEMS) && !written.contains(HEAD));
+    let passed = run(&project, &["--allow", &allow, "--baseline", &baseline]);
+    assert_eq!(passed.code, Some(0));
+    assert!(passed.stdout.contains(&format!("{TOOL}: ok; 1 in the baseline; 1 allowed")));
 
     let ring =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/variants/tangle/ring/src/boot/ring.py");
     std::fs::copy(ring, project.join("src/runqueue/ring.py")).unwrap();
-    let new = run(&project, &["--allow", allow]);
+    let new = run(&project, &["--allow", &allow, "--baseline", &baseline]);
     assert_eq!(new.code, Some(1));
     assert!(new.stdout.contains("error[tangle]: 8 things"));
     assert!(!new.stdout.contains("error[field-leak]"));
 }
 
 #[test]
-fn the_fixed_entries_are_named_and_an_update_keeps_the_comments() {
-    let project = project("field_leak", None, "allow-update");
-    let allow = project.with_extension("allow");
-    let allow = allow.to_str().unwrap();
-    run(&project, &["--update-allow", allow]);
-    let text = std::fs::read_to_string(allow).unwrap();
-    std::fs::write(allow, format!("# keep: the queue's tests read it\n{text}")).unwrap();
-    let variants = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/variants");
-    copy_directory(&variants.join("field_leak/real"), &project);
-    let ring = variants.join("tangle/ring/src/boot/ring.py");
-    std::fs::copy(ring, project.join("src/runqueue/ring.py")).unwrap();
-    let head = "field-leak runqueue.queue.ring.RunQueue.head";
-    let json = run(&project, &["--allow", allow, "--json"]);
+fn paid_debt_fails_until_its_line_goes_and_a_fixed_exception_is_named() {
+    let (project, allow, baseline) = listed("baseline-paid");
+    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/variants/field_leak/real");
+    copy_directory(&real, &project);
+    let fixed = run(&project, &["--allow", &allow, "--baseline", &baseline]);
+    assert_eq!(fixed.code, Some(1));
+    assert!(fixed.stdout.contains(&format!("1 allowed entry in {allow} is now fixed")));
+    assert!(fixed.stdout.contains(&format!("1 baseline entry in {baseline} is now fixed")));
+    assert!(fixed.stdout.contains(&format!("\n  - {ITEMS}\n")));
+    let json = run(&project, &["--allow", &allow, "--baseline", &baseline, "--json"]);
     let value: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
-    assert!(value["fixed_entries"].as_array().unwrap().contains(&head.into()));
-    let update = run(&project, &["--update-allow", allow]);
-    assert!(update.stderr.contains("2 removed, 1 added"));
-    assert!(update.stderr.contains(&format!("\n  - {head}\n")));
-    assert!(update.stderr.contains("\n  + tangle runqueue.ring.A,"));
-    let text = std::fs::read_to_string(allow).unwrap();
-    assert!(text.starts_with("# keep: the queue's tests read it\n"));
-    assert!(!text.contains(head));
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["baseline"]["fixed"], serde_json::json!([ITEMS]));
+    assert_eq!(value["allow"]["fixed"], serde_json::json!([HEAD]));
+    assert_eq!(run(&project, &["--update-baseline", &baseline]).code, Some(0));
+    assert_eq!(run(&project, &["--allow", &allow, "--baseline", &baseline]).code, Some(0));
 }
 
 #[test]
