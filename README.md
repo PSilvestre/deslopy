@@ -134,6 +134,7 @@ Coding agents, in `AGENTS.md`:
 | `module-cycle` | Sibling modules that use each other in a circle. | error |
 | `tangle` | Things that know each other in a circle, across modules or more than 5 of them. | error |
 | `field-leak` | Code outside a class that works on an attribute the class guards. | error |
+| `navigation` | Code outside a class that reaches through an attribute it guards to the part's own members. | warn |
 | `shallow-module` | A package that shows more than 5 functions and hides no more than it shows. | error |
 | `wide-directory` | A directory of more than 15 Python files and directories. | error |
 | `long-file` | A file of more than 2,000 lines. | error |

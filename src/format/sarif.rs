@@ -63,6 +63,7 @@ fn short_description(lint: Lint) -> &'static str {
             "Items depend on each other in a cycle across modules or beyond what fits in mind"
         }
         Lint::FieldLeak => "A class attribute is worked on outside its class",
+        Lint::Navigation => "Code outside a class reaches through one of its parts",
         Lint::ShallowModule => {
             "A module exposes too much of its interface relative to what it hides"
         }

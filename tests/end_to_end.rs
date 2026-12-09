@@ -152,7 +152,7 @@ fn sarif_output_describes_every_lint() {
     assert_eq!(value["version"], "2.1.0");
     let driver = &value["runs"][0]["tool"]["driver"];
     assert_eq!(driver["name"], TOOL);
-    assert_eq!(driver["rules"].as_array().unwrap().len(), 19);
+    assert_eq!(driver["rules"].as_array().unwrap().len(), 20);
     assert_eq!(value["runs"][0]["results"], serde_json::json!([]));
 }
 
@@ -215,12 +215,37 @@ fn a_leaked_attribute_leaks_however_it_is_reached_and_not_once_the_class_does_th
 }
 
 #[test]
+fn the_modules_that_define_a_class_or_a_subclass_of_it_are_inside() {
+    let inside = run(&project("field_leak", Some("inside"), "inside"), &[]);
+    assert!(inside.stdout.contains("`RunQueue.items` is known outside `RunQueue`: 5 places"));
+    assert_eq!(variant_keys("field_leak", Some("inside")), [HEAD, ITEMS]);
+}
+
+#[test]
+fn code_that_reaches_through_a_part_to_its_members_navigates() {
+    // A call of the clock's method is the clock's business; work on the list of tasks leaks.
+    let result = run(&project("field_leak", Some("navigation"), "navigation"), &[]);
+    assert!(result.stdout.contains(
+        "warning[navigation]: code outside `RunQueue` reaches through `RunQueue.clock`: 1 place in 1 module"
+    ));
+    assert!(result.stdout.contains("= note: take the part as the parameter"));
+    assert_eq!(
+        variant_keys("field_leak", Some("navigation")),
+        [
+            "field-leak runqueue.queue.ring.RunQueue.head",
+            "field-leak runqueue.queue.ring.RunQueue.items",
+            "navigation runqueue.queue.ring.RunQueue.clock",
+        ]
+    );
+}
+
+#[test]
 fn a_class_guards_only_the_attributes_that_a_method_of_its_own_uses() {
     // A context object hands out what it holds, and a frozen record's property derives a view:
     // neither guards those attributes. Two methods that reach in the same way are two places.
     let result = run(&project("review", None, "review-leaks"), &["lib", "--full"]);
     assert!(
-        result.stdout.contains("`Shared.pool` is known outside `Shared`: 2 places in 1 module")
+        result.stdout.contains("code outside `Shared` reaches through `Shared.pool`: 2 places")
     );
     assert!(!result.stdout.contains("`Context.pool`"));
     assert!(!result.stdout.contains("`Launched.sends`"));
@@ -452,6 +477,9 @@ fn a_long_file_and_a_wide_directory_are_reported_until_they_are_split() {
          \x20 --> tools/tool01.py:1:1\n"
     ));
 }
+
+const HEAD: &str = "field-leak runqueue.queue.ring.RunQueue.head";
+const ITEMS: &str = "field-leak runqueue.queue.ring.RunQueue.items";
 
 #[test]
 fn the_allow_file_suppresses_only_existing_entries_and_notes_what_is_fixed() {
@@ -1050,9 +1078,12 @@ fn in_each_lint_the_code_that_changes_most_comes_first_and_the_history_follows_r
     let project = project("field_leak", None, "churn");
     let pool = "class Pool:\n    def __init__(self) -> None:\n        self.free: list[int] = []\n        \
                 self.size = 0\n\n    def take(self) -> int:\n        self.size -= 1\n        \
-                return self.free.pop()\n\n\ndef drain(pool: Pool) -> None:\n    pool.free.clear()\n";
+                return self.free.pop()\n";
+    let drain = "from runqueue.pools import Pool\n\n\ndef drain(pool: Pool) -> None:\n    \
+                 pool.free.clear()\n";
     let path = |name: &str| project.join("src/runqueue").join(name);
     std::fs::write(path("pool.py"), pool).unwrap();
+    std::fs::write(path("drain.py"), drain).unwrap();
     let commit = |message: &str| {
         git(&project, &["add", "-A"]);
         git(&project, &["commit", "-qm", message]);
@@ -1077,8 +1108,8 @@ fn in_each_lint_the_code_that_changes_most_comes_first_and_the_history_follows_r
     let at = |text: &str| result.stdout.find(text).unwrap();
     assert!(at("`Pool.free` is known outside") < at("`RunQueue.items` is known outside"));
     assert!(result.stdout.contains(
-        "  --> src/runqueue/pools.py:12:1\n  = note: the history: 4 commits of the last 12 months \
-         changed its code\n"
+        "  --> src/runqueue/drain.py:5:1\n  = note: the history: 4 commits of the last 12 months \
+         changed its code, 1 of them in 2 or more of its 2 modules\n"
     ));
     assert!(result.stdout.contains(
         "= note: the history: 1 commit of the last 12 months changed its code, 1 of them in 2 or \

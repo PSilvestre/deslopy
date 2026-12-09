@@ -11,7 +11,7 @@ mod components;
 
 pub(crate) use components::circles;
 
-use crate::model::{ItemId, Model, NodeId, Reference, Wrapper};
+use crate::model::{ItemId, Model, NodeId, Read, Reference, Wrapper};
 
 pub(crate) struct Graph {
     /// By [`ThingId`].
@@ -51,9 +51,9 @@ pub(crate) struct Use {
     pub item: ItemId,
     /// The wrapper the reference names, if it names one.
     pub through: Option<ItemId>,
-    /// For an attribute: the user only reads its immutable value, directly
-    /// or through wrappers that hand out nothing else.
-    pub copies: bool,
+    /// For an attribute: what the user does with its value, directly or
+    /// through wrappers that hand out nothing else.
+    pub read: Read,
 }
 
 impl Graph {
@@ -113,35 +113,36 @@ fn uses(model: &Model, thing_of: &[ThingId]) -> Vec<Use> {
         }
         let user = reference.holder.map(|holder| thing_of[holder.index()]);
         let through = Some(reference.item).filter(|&item| is_wrapper(item));
-        for (item, copies) in behind(model, reference) {
-            found.push(Use { reference: index, user, item, through, copies });
+        for (item, read) in behind(model, reference) {
+            found.push(Use { reference: index, user, item, through, read });
         }
     }
     found
 }
 
-/// What `reference` uses, and whether it only reads each: the item it
+/// What `reference` uses, and what it does with each: the item it
 /// names, or what is behind that if it is a wrapper. A forwarder only reads
 /// the fields it calls on: its callers call the function behind it and never
 /// see them. What an accessor lends is only read where it overwrites nothing
 /// and the code that calls it only reads what it hands out.
-fn behind(model: &Model, reference: &Reference) -> Vec<(ItemId, bool)> {
+fn behind(model: &Model, reference: &Reference) -> Vec<(ItemId, Read)> {
     let mut used = Vec::new();
     let mut at = reference.item;
     loop {
         match model.wrappers.get(&at) {
             Some(Wrapper::Forwarder { target, fields }) => {
-                used.extend(fields.iter().map(|&field| (field, true)));
+                used.extend(fields.iter().map(|&field| (field, Read::Copies)));
                 at = *target;
             }
             Some(Wrapper::Accessor { lent, copied, to_read }) => {
-                used.extend(lent.iter().map(|&field| (field, reference.copies && *to_read)));
-                used.extend(copied.iter().map(|&field| (field, true)));
+                let read = if *to_read { reference.read } else { Read::Works };
+                used.extend(lent.iter().map(|&field| (field, read)));
+                used.extend(copied.iter().map(|&field| (field, Read::Copies)));
                 return used;
             }
             None => {
                 let direct = at == reference.item;
-                used.push((at, direct && reference.copies));
+                used.push((at, if direct { reference.read } else { Read::Works }));
                 return used;
             }
         }
@@ -149,7 +150,7 @@ fn behind(model: &Model, reference: &Reference) -> Vec<(ItemId, bool)> {
 }
 
 impl ThingId {
-    fn new(index: usize) -> ThingId {
+    pub(crate) fn new(index: usize) -> ThingId {
         ThingId(u32::try_from(index).expect("fewer than 2^32 things"))
     }
 

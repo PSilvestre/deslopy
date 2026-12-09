@@ -1,7 +1,7 @@
 //! The lints. `module-cycle` reads which modules use which, by where code is
-//! written; `tangle`, `field-leak` and `shallow-module` read the graph of
-//! which things know which, wherever they are written; `wide-directory` and
-//! `long-file` read how the files are laid out; `wall-of-text` reads the README.
+//! written; `tangle`, `field-leak`, `navigation` and `shallow-module` read the
+//! graph of which things know which, wherever they are written; `wide-directory`
+//! and `long-file` read how the files are laid out; `wall-of-text` reads the README.
 //! The other lints report what the front end finds in the code itself.
 
 mod cycles;
@@ -23,6 +23,7 @@ pub(crate) enum Lint {
     ModuleCycle,
     Tangle,
     FieldLeak,
+    Navigation,
     ShallowModule,
     WideDirectory,
     LongFile,
@@ -42,10 +43,11 @@ pub(crate) enum Lint {
 }
 
 impl Lint {
-    pub(crate) const ALL: [Lint; 19] = [
+    pub(crate) const ALL: [Lint; 20] = [
         Lint::ModuleCycle,
         Lint::Tangle,
         Lint::FieldLeak,
+        Lint::Navigation,
         Lint::ShallowModule,
         Lint::WideDirectory,
         Lint::LongFile,
@@ -69,6 +71,7 @@ impl Lint {
             Lint::ModuleCycle => "module-cycle",
             Lint::Tangle => "tangle",
             Lint::FieldLeak => "field-leak",
+            Lint::Navigation => "navigation",
             Lint::ShallowModule => "shallow-module",
             Lint::WideDirectory => "wide-directory",
             Lint::LongFile => "long-file",

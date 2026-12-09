@@ -20,6 +20,6 @@ def fair(queues: list[RunQueue]) -> bool:
 
 
 def drained(queue: RunQueue) -> bool:
-    # A copy is the reader's own.
-    print(sorted(queue.history), tuple(queue.history))
+    # A copy is the reader's own. A read-only type, as `Mapping`, lets the reader change nothing.
+    print(sorted(queue.history), tuple(queue.history), queue.owners[1], queue.waits[0])
     return queue.head == len(queue.items)

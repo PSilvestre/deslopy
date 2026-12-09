@@ -14,7 +14,7 @@ use super::resolve::Resolver;
 use super::switches::Switches;
 use super::validation::Seen;
 use super::wrappers::{self, Candidate};
-use crate::model::{FileId, Item, ItemId, ItemKind, NodeId, Reference};
+use crate::model::{FileId, Item, ItemId, ItemKind, NodeId, Read, Reference};
 
 /// Functions that make a new container of what they are given.
 const COPIES: [&str; 8] =
@@ -204,7 +204,7 @@ impl<'a> Walk<'a, '_, '_> {
                 from: self.module.node,
                 holder: self.holder,
                 item,
-                copies: self.copies(expr, item),
+                read: self.read(expr, item),
             };
             let kind = self.module.items[item.index()].kind;
             if kind == ItemKind::Type {
@@ -227,15 +227,14 @@ impl<'a> Walk<'a, '_, '_> {
         }
     }
 
-    /// Whether the code at `expr`, which names `item`, only reads a value
-    /// that can not change: the attribute's, or what calling the method
-    /// hands out. It must not write it; it may take a copy.
-    fn copies(&self, expr: &Expr, item: ItemId) -> bool {
+    /// What the code at `expr`, which names `item`, does with the
+    /// attribute's value, or with what calling the method hands out.
+    fn read(&self, expr: &Expr, item: ItemId) -> Read {
         let item = &self.module.items[item.index()];
         let writes =
             matches!(expr, Expr::Attribute(attribute) if attribute.ctx != ExprContext::Load);
         if writes || item.parent.is_none() {
-            return false;
+            return Read::Works;
         }
         let mut above = self.parents.len();
         let mut held = ExprRef::from(expr);
@@ -245,16 +244,14 @@ impl<'a> Walk<'a, '_, '_> {
             held = ExprRef::Call(call);
             above -= 1;
         }
-        let parent = |up: usize| above.checked_sub(up).map(|at| self.parents[at]);
-        let copied = match parent(1) {
-            Some(AnyNodeRef::ExprAttribute(attribute)) => {
-                attribute.attr.as_str() == "copy" && attribute.value.range() == held.range()
-            }
-            Some(AnyNodeRef::Arguments(_)) => matches!(parent(2),
-                Some(AnyNodeRef::ExprCall(call)) if copies_its_argument(call, held.range())),
-            _ => false,
-        };
-        copied || self.resolver.immutable(held)
+        let (reached, copied) = around(held.range(), &self.parents[..above]);
+        if copied || self.resolver.immutable(held) {
+            Read::Copies
+        } else if reached.is_some() && self.resolver.project_object(held) {
+            Read::Navigates
+        } else {
+            Read::Works
+        }
     }
 
     /// Where the condition that holds `expr` starts: `and` and `or` join
@@ -286,6 +283,22 @@ impl<'a> Walk<'a, '_, '_> {
             Expr::Tuple(tuple) => tuple.elts.iter().find_map(|element| self.bound(element)),
             _ => None,
         }
+    }
+}
+
+/// What the code around `held`, which `parents` hold, does with its value: the member that it
+/// reaches, if it reaches one, and whether it takes a copy.
+fn around<'a>(held: TextRange, parents: &[AnyNodeRef<'a>]) -> (Option<&'a str>, bool) {
+    let parent = |up: usize| parents.len().checked_sub(up).map(|at| parents[at]);
+    match parent(1) {
+        Some(AnyNodeRef::ExprAttribute(attribute)) if attribute.value.range() == held => {
+            (Some(attribute.attr.as_str()), attribute.attr.as_str() == "copy")
+        }
+        Some(AnyNodeRef::Arguments(_)) => (
+            None,
+            matches!(parent(2), Some(AnyNodeRef::ExprCall(call)) if copies_its_argument(call, held)),
+        ),
+        _ => (None, false),
     }
 }
 
