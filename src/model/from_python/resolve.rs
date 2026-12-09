@@ -46,6 +46,11 @@ const IMMUTABLE: [&str; 18] = [
     "timedelta",
 ];
 
+/// Abstract types of the standard library that have no method to change a value: code that
+/// reads a value through one can not change it, as the type checker stops a write. What the
+/// value holds is the business of its own class.
+const READ_ONLY: [&str; 4] = ["AbstractSet", "Collection", "Mapping", "Sequence"];
+
 /// Compiled classes outside the project whose values code may hold and read
 /// as it reads an `int`: immutable, or handles that their users act through.
 const IMMUTABLE_OUTSIDE: [&str; 5] =
@@ -157,7 +162,8 @@ impl<'a, 'db> Resolver<'a, 'db> {
         items
     }
 
-    /// Whether ty knows the value of `expr` to be immutable. What `expr`
+    /// Whether ty knows the value of `expr` to be immutable, or to be
+    /// [`READ_ONLY`] where `expr` reads it. What `expr`
     /// reads through a receiver that ty knows only in part, as
     /// `Unknown | Tensor`, is what the known part holds.
     pub(super) fn immutable(&self, expr: ExprRef<'_>) -> bool {
@@ -207,9 +213,9 @@ impl<'a, 'db> Resolver<'a, 'db> {
     }
 
     /// Whether `part`, at its offset in the type that ty writes as `written`,
-    /// holds only immutable values: `int | None`, `tuple[str, ...]`,
-    /// `Literal[1, 2]`, a function, a value class of the project, or an alias
-    /// or a `NewType` of one. ty tags each name that it writes with its type.
+    /// holds only values that its reader can not change: `int | None`,
+    /// `tuple[str, ...]`, `Literal[1, 2]`, `Mapping[str, Op]`, a function, a
+    /// value class of the project, or an alias or a `NewType` of one. ty tags each name that it writes with its type.
     /// A class of the project is known by where it is defined, any other by
     /// its name.
     fn immutable_written(
@@ -242,6 +248,7 @@ impl<'a, 'db> Resolver<'a, 'db> {
             let class = class.rsplit('.').next().unwrap_or(class).trim_end_matches('*');
             CALLABLES.iter().any(|callable| part.starts_with(callable))
                 || IMMUTABLE.contains(&class)
+                || READ_ONLY.contains(&class)
                 || FUNCTIONS.contains(&class)
                 || tag.is_some_and(|ty| self.counted_immutable(ty, class))
         })
@@ -309,6 +316,12 @@ impl<'a, 'db> Resolver<'a, 'db> {
     /// The class of the project whose instance, or whose class object, `expr` is.
     pub(super) fn class_of(&self, expr: &Expr) -> Option<ItemId> {
         self.defining(expr, is_class)
+    }
+
+    /// Whether the value of `expr` is an object of a class of the project.
+    pub(super) fn project_object(&self, expr: ExprRef<'_>) -> bool {
+        let site = self.type_of(&expr).and_then(|ty| self.site(ty, is_class));
+        site.is_some_and(|site| self.sites.contains_key(&site))
     }
 
     /// The member of an enum of the project that `expr` is.

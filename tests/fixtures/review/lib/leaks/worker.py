@@ -9,7 +9,3 @@ class Worker:
     def run(self) -> None:
         self.jobs.get()
         self._done += 1
-
-
-def feed(worker: Worker) -> None:
-    worker.jobs.put(1)

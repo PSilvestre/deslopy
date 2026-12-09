@@ -65,7 +65,10 @@ into a model of packages, modules, things and references, and deslop-please's ru
 - Reading an immutable value leaks nothing: a number, a string, `None`, a function, an enum member,
   a frozen dataclass, a named tuple, a tuple or a frozenset of these, or a copy (`.copy()`,
   `list(x)`). A write, or any use of a value that can change, leaks the attribute.
-- Subclasses are insiders of their bases. Dunder and `@override` methods are not part of an
+- Reading a value through a read-only type leaks nothing: an attribute or a property typed
+  `Mapping`, `Sequence`, `AbstractSet` or `Collection`. The type checker stops a write.
+- The module that defines a class, and each module that defines a subclass of it, are insiders
+  of the class. Dunder and `@override` methods are not part of an
   interface.
 - Forwarders and accessors, properties and lambdas included, add nothing. deslopy sees through
   them.
@@ -95,7 +98,9 @@ Things that know each other in a circle, across modules or more than `held-in-mi
 ## field-leak
 
 Code outside a class that works on an attribute the class guards. A class guards the attributes
-that a method of its own uses, when it keeps one of its attributes to itself.
+that a method of its own uses, when it keeps one of its attributes to itself. Code outside is
+code outside the module that defines the class, and outside the modules that define its
+subclasses: a module hides what it defines.
 
 - An attribute that only construction sets and no method uses is the class's interface: the
   collaborators that a context object hands out. A property of a frozen class uses nothing that
@@ -110,6 +115,19 @@ that a method of its own uses, when it keeps one of its attributes to itself.
 - Where ty knows a receiver only in part, as `Unknown | Queue`, a read counts by the part that it
   knows.
 - Attributes that code makes at run time (`setattr`, `__getattr__`) are not seen.
+- Code that only reaches through an attribute to the members of an object of the project,
+  `holder.part.method()`, is `navigation`, not a leak.
+
+## navigation
+
+Code outside a class that reaches through an attribute the class guards to the members of the
+object it holds: `estimator.selector.select(op)`. The object is of a class of the project, which
+guards its own attributes, so this is no leak. But the code depends on how the holder is put
+together. Take the part as the parameter.
+
+- An attribute that code outside also works on is a `field-leak`, and only that is reported.
+- An attribute whose value can be `None` or a union is not a part: reaching through it is work.
+- A part that the code hands on, as `f(holder.part)`, is work too.
 
 ## shallow-module
 

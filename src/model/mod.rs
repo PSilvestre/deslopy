@@ -158,11 +158,23 @@ pub(crate) struct Reference {
     /// attribute or constant. `None` in a module's own statements.
     pub holder: Option<ItemId>,
     pub item: ItemId,
-    /// For an attribute: the code only reads its value, and the value can
-    /// not change. It is immutable (a number, text, `None`, or a tuple of
-    /// these), or the code takes a copy of it. For a call of an accessor:
-    /// the same of what the call hands out.
-    pub copies: bool,
+    /// For an attribute: what the code does with its value. For a call of
+    /// an accessor: the same with what the call hands out.
+    pub read: Read,
+}
+
+/// What code does with the value of an attribute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Read {
+    /// It writes the attribute, or uses a value that it can change.
+    Works,
+    /// It only reads a value that it can not change: an immutable one (a
+    /// number, text, `None`, or a tuple of these), one of a read-only type
+    /// (`Mapping`), or a copy that it takes.
+    Copies,
+    /// It reaches through an object of a class of the project to one of
+    /// that object's members: `holder.part.method()`.
+    Navigates,
 }
 
 /// Slop in the code itself, found where it is written.

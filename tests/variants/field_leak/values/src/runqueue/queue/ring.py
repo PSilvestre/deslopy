@@ -1,5 +1,5 @@
 import enum
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from typing import Literal, NewType
@@ -37,9 +37,16 @@ class RunQueue:
         self.slots: tuple[Slot, ...] = ()
         self.policies: frozenset[Policy] = frozenset()
         self.weight = cache(self._weight)
+        self.owners: Mapping[int, str] = {}
+        self._waits: list[int] = []
+
+    @property
+    def waits(self) -> Sequence[int]:
+        return self._waits
 
     def full(self) -> bool:
         self.history.append(len(self.items))
+        self._waits.append(len(self.owners))
         return len(self.items) - self.head >= self.limit
 
     def _weight(self, task: int) -> int:

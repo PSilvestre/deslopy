@@ -9,18 +9,26 @@
 //! names the sites in it first. Reading an immutable
 //! value is no leak, with or without a getter: a number, text, `None`, a
 //! function, an instance of a value class, a tuple of these, or a copy.
-//! Whoever reads a value depends on what it is, not on how the class keeps
-//! it. Neither is calling a method that passes the call on to an attribute,
-//! whose callers never see the attribute. Its insiders are its own body and
-//! methods, its subclasses, and the things in its tangle. A leading
-//! underscore plays no part.
+//! Nor is reading a value through a read-only type, as `Mapping`: the type
+//! checker stops a write. Whoever reads a value depends on what it is, not
+//! on how the class keeps it. Neither is calling a method that passes the
+//! call on to an attribute, whose callers never see the attribute. Its
+//! insiders are the code of the module that defines it, of each module that
+//! defines a subclass of it, and the things in its tangle: a module hides
+//! what it defines. A leading underscore plays no part.
+//!
+//! `navigation`: code outside a class that only reaches through a guarded
+//! attribute, an object of a class of the project, to that object's own
+//! members: `holder.part.method()`. What it does there is the part's
+//! business, so it is no leak; but it depends on how the class is put
+//! together, and it can take the part as its parameter.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::{Diagnostic, Lint, Location, Picture, clickable, counted, files_where, listed};
 use crate::graph::{Graph, ThingId, Use};
 use crate::limits::Limit;
-use crate::model::{ItemId, ItemKind, Model, NodeId};
+use crate::model::{ItemId, ItemKind, Model, NodeId, Read};
 
 pub(super) fn check(model: &Model, graph: &Graph) -> Vec<Diagnostic> {
     let mut fields: BTreeMap<ThingId, Vec<ItemId>> = BTreeMap::new();
@@ -29,74 +37,86 @@ pub(super) fn check(model: &Model, graph: &Graph) -> Vec<Diagnostic> {
             fields.entry(graph.thing_of[index]).or_default().push(ItemId::new(index));
         }
     }
-    let (outside, guarded) = outside_and_guarded(model, graph);
+    let Outsiders { outside, guarded, shown } = outsiders(model, graph);
     let mut diagnostics = Vec::new();
     for (thing, fields) in fields {
-        if fields.iter().all(|field| outside.contains_key(field)) {
+        if fields.iter().all(|field| shown.contains(field)) {
+            continue;
+        }
+        if !model.in_scope(graph.things[thing.index()].home) {
             continue;
         }
         for &field in fields.iter().filter(|field| guarded.contains(field)) {
-            let uses: Vec<&Use> = outside
-                .get(&field)
-                .into_iter()
-                .flatten()
-                .copied()
-                .filter(|usage| !usage.copies)
-                .collect();
-            if !uses.is_empty() && model.in_scope(graph.things[thing.index()].home) {
+            let uses = |read: Read| {
+                let uses = outside.get(&field).into_iter().flatten().copied();
+                uses.filter(|usage| usage.read == read).collect::<Vec<&Use>>()
+            };
+            // Work on the attribute is the leak; a reader that only reaches through it
+            // navigates.
+            let (lint, uses) = match uses(Read::Works) {
+                work if work.is_empty() => (Lint::Navigation, uses(Read::Navigates)),
+                work => (Lint::FieldLeak, work),
+            };
+            if !uses.is_empty() {
                 let others = others(model, field, &fields, &outside);
-                diagnostics.push(diagnostic(model, graph, thing, field, &uses, others));
+                diagnostics.push(diagnostic(model, graph, (lint, thing, field), &uses, others));
             }
         }
     }
     diagnostics
 }
 
-/// The uses of each attribute by outsiders, and the attributes that the
-/// working methods of their own class use.
-fn outside_and_guarded<'g>(
-    model: &Model,
-    graph: &'g Graph,
-) -> (HashMap<ItemId, Vec<&'g Use>>, HashSet<ItemId>) {
+struct Outsiders<'g> {
+    /// The uses of each attribute by code outside the modules of its class.
+    outside: HashMap<ItemId, Vec<&'g Use>>,
+    /// The attributes that the working methods of their own class use.
+    guarded: HashSet<ItemId>,
+    /// The attributes that code outside their class and its subclasses uses, in any module.
+    /// A class that shows each of its attributes so keeps none: it is a context object.
+    shown: HashSet<ItemId>,
+}
+
+fn outsiders<'g>(model: &Model, graph: &'g Graph) -> Outsiders<'g> {
+    let family = family(model, graph);
     let mut outside: HashMap<ItemId, Vec<&Use>> = HashMap::new();
-    let mut guarded: HashSet<ItemId> = HashSet::new();
+    let (mut guarded, mut shown) = (HashSet::new(), HashSet::new());
     for usage in &graph.uses {
         if model.items[usage.item.index()].kind != ItemKind::Field {
             continue;
         }
         let owner = graph.thing_of[usage.item.index()];
         let tangle = graph.tangle_of[owner.index()];
-        let insider = usage.user.is_some_and(|user| {
-            user == owner
-                || (tangle.is_some() && graph.tangle_of[user.index()] == tangle)
-                || inherits(
-                    model,
-                    graph.things[user.index()].item,
-                    graph.things[owner.index()].item,
-                )
+        let members = &family[&owner];
+        let member = usage.user.is_some_and(|user| {
+            members.contains(&user) || (tangle.is_some() && graph.tangle_of[user.index()] == tangle)
         });
-        if !insider {
+        let from = model.references[usage.reference].from;
+        let at_home = members.iter().any(|member| graph.things[member.index()].home == from);
+        if !member {
+            shown.insert(usage.item);
+        }
+        if !member && !at_home {
             outside.entry(usage.item).or_default().push(usage);
         } else if usage.user == Some(owner) && works(model, usage) {
             guarded.insert(usage.item);
         }
     }
-    (outside, guarded)
+    Outsiders { outside, guarded, shown }
 }
 
-/// Whether `class` is `base` or a subclass of it, through the project's classes.
-fn inherits(model: &Model, class: ItemId, base: ItemId) -> bool {
-    let mut seen = HashSet::new();
-    let mut work = vec![class];
-    while let Some(at) = work.pop() {
-        if at == base {
-            return true;
-        }
-        if seen.insert(at) {
-            work.extend(model.bases.get(&at).into_iter().flatten());
+/// By thing: itself and its subclasses, through the project's classes.
+fn family(model: &Model, graph: &Graph) -> HashMap<ThingId, HashSet<ThingId>> {
+    let mut family: HashMap<ThingId, HashSet<ThingId>> = HashMap::new();
+    for (index, thing) in graph.things.iter().enumerate() {
+        let mut work = vec![thing.item];
+        while let Some(class) = work.pop() {
+            if family.entry(graph.thing_of[class.index()]).or_default().insert(ThingId::new(index))
+            {
+                work.extend(model.bases.get(&class).into_iter().flatten());
+            }
         }
     }
-    false
+    family
 }
 
 /// Whether `usage` is by a method that works on an instance, and so on its
@@ -120,7 +140,7 @@ fn others(
     for &other in fields.iter().filter(|&&other| other != field) {
         match outside.get(&other) {
             None => kept.push(bare_name(model, other)),
-            Some(uses) if uses.iter().any(|usage| !usage.copies) => {
+            Some(uses) if uses.iter().any(|usage| usage.read != Read::Copies) => {
                 known.push(bare_name(model, other));
             }
             Some(_) => {}
@@ -145,8 +165,7 @@ fn bare_name(model: &Model, field: ItemId) -> String {
 fn diagnostic(
     model: &Model,
     graph: &Graph,
-    thing: ThingId,
-    field: ItemId,
+    (lint, thing, field): (Lint, ThingId, ItemId),
     uses: &[&Use],
     others: Vec<String>,
 ) -> Diagnostic {
@@ -194,14 +213,18 @@ fn diagnostic(
         let count = more.iter().map(|(places, _)| places).sum();
         modules.push((count, format!("in {}", counted(more.len(), "more module"))));
     }
+    let spread =
+        format!("{} in {}", counted(sites.len(), "place"), counted(module_count, "module"));
+    let message = if lint == Lint::Navigation {
+        notes.push("take the part as the parameter".to_owned());
+        format!("code outside `{type_name}` reaches through `{field_name}`: {spread}")
+    } else {
+        format!("`{field_name}` is known outside `{type_name}`: {spread}")
+    };
     Diagnostic {
-        lint: Lint::FieldLeak,
+        lint,
         key: format!("{}.{field_name}", tree.display(owner.home)),
-        message: format!(
-            "`{field_name}` is known outside `{type_name}`: {} in {}",
-            counted(sites.len(), "place"),
-            counted(module_count, "module")
-        ),
+        message,
         location: sites.keys().next().map(|(_, at)| at.clone()),
         notes,
         picture: Picture::Spread {

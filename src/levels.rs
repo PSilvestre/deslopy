@@ -9,7 +9,8 @@
 //!
 //! An error fails the check. A warning is reported and does not fail it. A
 //! lint that is off is not reported. `lone-interface` warns: an interface can
-//! be an extension point that nothing uses yet. `repeated-switch`,
+//! be an extension point that nothing uses yet. `navigation` warns: a reader
+//! that reaches through a part may have no better way. `repeated-switch`,
 //! `copied-override` and `parallel-hierarchy` warn: they propose a design
 //! pattern, and the code may be simpler without it. The other lints are errors.
 
@@ -67,6 +68,7 @@ impl Levels {
     pub(crate) fn of(&self, lint: Lint) -> Level {
         let default = match lint {
             Lint::LoneInterface
+            | Lint::Navigation
             | Lint::PassThroughParameter
             | Lint::RepeatedSwitch
             | Lint::CopiedOverride
