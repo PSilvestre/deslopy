@@ -92,6 +92,11 @@ switch code, and says which grows. A fix adds commits too, so:
 
 Sibling modules that use each other in a circle.
 
+- A package counts as one module among its siblings: what its modules use is what it uses.
+- A package in a circle can hold two layers: modules that the circle only uses, below it, and
+  modules that only use the circle, above it. The report names them. Moving one layer out of the
+  package cuts the circle through it.
+
 ## tangle
 
 Things that know each other in a circle, across modules or more than `held-in-mind` of them.
