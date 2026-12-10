@@ -215,6 +215,16 @@ fn a_leaked_attribute_leaks_however_it_is_reached_and_not_once_the_class_does_th
 }
 
 #[test]
+fn a_class_guards_what_its_methods_keep_in_step_with_what_it_keeps() {
+    // `Stats` keeps `_names`, but no method keeps `done` or `failed` in step with it: they are
+    // its interface. `Ledger.add` keeps `used` in step with `_peak` through `_note`.
+    assert_eq!(
+        variant_keys("field_leak", Some("kept")),
+        [HEAD, ITEMS, "field-leak runqueue.queue.stats.Ledger.used"]
+    );
+}
+
+#[test]
 fn the_modules_that_define_a_class_or_a_subclass_of_it_are_inside() {
     let inside = run(&project("field_leak", Some("inside"), "inside"), &[]);
     assert!(inside.stdout.contains("`RunQueue.items` is known outside `RunQueue`: 5 places"));

@@ -1,7 +1,10 @@
 //! `field-leak`: code that works on an attribute of a class it is not part
-//! of. A class that keeps at least one of its attributes to itself guards
-//! those that a method of its own uses, a method that works on an instance,
-//! not a wrapper or a constructor. Each guarded attribute that an outsider
+//! of. A class guards the attributes that a method of its own uses together
+//! with one that the class keeps to itself, itself or through the methods of
+//! the class that it calls: the method keeps them in step.
+//! The method works on an instance: it is no wrapper or constructor. An
+//! attribute that no such method uses is the class's interface, whatever
+//! else the class keeps. Each guarded attribute that an outsider
 //! writes, or uses while its value can change, directly or through a getter
 //! or setter, is known outside it. An attribute that only construction sets
 //! and no method uses, a collaborator that a context object hands out, is
@@ -38,12 +41,9 @@ pub(super) fn check(model: &Model, graph: &Graph) -> Vec<Diagnostic> {
             fields.entry(graph.thing_of[index]).or_default().push(ItemId::new(index));
         }
     }
-    let Outsiders { outside, guarded, shown } = outsiders(model, graph);
+    let Outsiders { outside, guarded } = outsiders(model, graph);
     let mut diagnostics = Vec::new();
     for (thing, fields) in fields {
-        if fields.iter().all(|field| shown.contains(field)) {
-            continue;
-        }
         if !model.in_scope(graph.things[thing.index()].home) {
             continue;
         }
@@ -70,18 +70,23 @@ pub(super) fn check(model: &Model, graph: &Graph) -> Vec<Diagnostic> {
 struct Outsiders<'g> {
     /// The uses of each attribute by code outside the modules of its class.
     outside: HashMap<ItemId, Vec<&'g Use>>,
-    /// The attributes that the working methods of their own class use.
+    /// The attributes that a working method of their own class uses together with one that
+    /// the class keeps to itself.
     guarded: HashSet<ItemId>,
-    /// The attributes that code outside their class and its subclasses uses, in any module.
-    /// A class that shows each of its attributes so keeps none: it is a context object.
-    shown: HashSet<ItemId>,
 }
 
 fn outsiders<'g>(model: &Model, graph: &'g Graph) -> Outsiders<'g> {
     let family = family(model, graph);
     let mut outside: HashMap<ItemId, Vec<&Use>> = HashMap::new();
-    let (mut guarded, mut shown) = (HashSet::new(), HashSet::new());
+    // The attributes that code outside the class and its subclasses uses, in any module, and
+    // those that each working method of the class uses.
+    let mut shown = HashSet::new();
+    let mut methods = Methods::default();
     for usage in &graph.uses {
+        if model.items[usage.item.index()].kind == ItemKind::Function {
+            methods.call(model, graph, usage);
+            continue;
+        }
         if model.items[usage.item.index()].kind != ItemKind::Field {
             continue;
         }
@@ -98,11 +103,54 @@ fn outsiders<'g>(model: &Model, graph: &'g Graph) -> Outsiders<'g> {
         }
         if !member && !at_home {
             outside.entry(usage.item).or_default().push(usage);
-        } else if usage.user == Some(owner) && works(model, usage) {
-            guarded.insert(usage.item);
+        } else if usage.user == Some(owner)
+            && let Some(method) = working(model, usage)
+        {
+            methods.used.entry(method).or_default().insert(usage.item);
         }
     }
-    Outsiders { outside, guarded, shown }
+    Outsiders { outside, guarded: methods.guarded(&shown) }
+}
+
+/// What the working methods of each class use of it.
+#[derive(Default)]
+struct Methods {
+    /// By method, the attributes of its class that it uses.
+    used: HashMap<ItemId, HashSet<ItemId>>,
+    /// By method, the methods of its class that it calls.
+    calls: HashMap<ItemId, Vec<ItemId>>,
+}
+
+impl Methods {
+    /// Notes `usage` of a function if it is a call by a working method of the same class.
+    fn call(&mut self, model: &Model, graph: &Graph, usage: &Use) {
+        if usage.user == Some(graph.thing_of[usage.item.index()])
+            && let Some(method) = working(model, usage)
+        {
+            self.calls.entry(method).or_default().push(usage.item);
+        }
+    }
+
+    /// The attributes that a method uses whose calls reach an attribute that is not `shown`.
+    fn guarded(self, shown: &HashSet<ItemId>) -> HashSet<ItemId> {
+        let mut keeping: HashSet<ItemId> = (self.used.iter())
+            .filter(|(_, used)| used.iter().any(|field| !shown.contains(field)))
+            .map(|(&method, _)| method)
+            .collect();
+        loop {
+            let reaches = |(method, called): (&ItemId, &Vec<ItemId>)| {
+                (!keeping.contains(method) && called.iter().any(|callee| keeping.contains(callee)))
+                    .then_some(*method)
+            };
+            let more: Vec<ItemId> = self.calls.iter().filter_map(reaches).collect();
+            if more.is_empty() {
+                break;
+            }
+            keeping.extend(more);
+        }
+        let used = self.used.into_iter().filter(|(method, _)| keeping.contains(method));
+        used.flat_map(|(_, fields)| fields).collect()
+    }
 }
 
 /// By thing: itself and its subclasses, through the project's classes.
@@ -120,13 +168,11 @@ fn family(model: &Model, graph: &Graph) -> HashMap<ThingId, HashSet<ThingId>> {
     family
 }
 
-/// Whether `usage` is by a method that works on an instance, and so on its
-/// class's attributes.
-fn works(model: &Model, usage: &Use) -> bool {
-    model.references[usage.reference]
-        .holder
-        .map(|holder| &model.items[holder.index()])
-        .is_some_and(|holder| holder.kind == ItemKind::Function && holder.takes_self)
+/// The method that makes `usage`, if it works on an instance, and so on its class's attributes.
+fn working(model: &Model, usage: &Use) -> Option<ItemId> {
+    let holder = model.references[usage.reference].holder?;
+    let item = &model.items[holder.index()];
+    (item.kind == ItemKind::Function && item.takes_self).then_some(holder)
 }
 
 /// What a picture of a leak of `field` says of the other `fields` of its
