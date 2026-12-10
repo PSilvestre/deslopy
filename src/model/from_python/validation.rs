@@ -43,7 +43,8 @@
 //! adds nothing, so a chain goes through it without counting it. A chain ends
 //! at a constructor, which hands values to the parts it makes, and at a
 //! function whose signature it does not choose: one that the code hands
-//! around, or that a method of the same name may stand in for.
+//! around, or that a method of the same name may stand in for. A chain in one
+//! module is the module's own: it counts when it reaches another module.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -647,6 +648,13 @@ impl<'a> Chains<'a> {
         }
         let mut findings = Vec::new();
         for (function, mut handed) in heads {
+            // The helpers of one module are its own: no other module's interface carries the value.
+            let module = |function: &ItemId| model.items[function.index()].owner;
+            let crosses = |path: &[ItemId]| path.iter().any(|f| module(f) != module(&path[0]));
+            handed.retain(|&(_, name)| crosses(&self.longest((function, name)).0));
+            if handed.is_empty() {
+                continue;
+            }
             handed.sort_by_key(|&(count, name)| (std::cmp::Reverse(count), name));
             let (count, name) = handed[0];
             let (path, also) = self.longest((function, name));
