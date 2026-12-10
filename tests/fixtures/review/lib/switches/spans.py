@@ -25,4 +25,4 @@ def width(op: Op) -> int:
         return 8
     if op.kind == "B":
         return 16
-    return 0
+    raise ValueError(op.kind)

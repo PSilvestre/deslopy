@@ -4,7 +4,7 @@
 //! innermost item whose definition holds it.
 
 use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor, TraversalSignal};
-use ruff_python_ast::{AnyNodeRef, Expr, ExprCall, ExprContext, ExprRef, Stmt};
+use ruff_python_ast::{AnyNodeRef, Expr, ExprCall, ExprContext, ExprRef, Stmt, UnaryOp};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use super::definitions::{called, receiver};
@@ -76,6 +76,13 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'a, '_, '_> {
         self.parents.pop();
     }
 
+    fn visit_body(&mut self, body: &'a [Stmt]) {
+        for (at, stmt) in body.iter().enumerate() {
+            self.found.switches.branched(stmt, &body[at + 1..], self.function());
+            self.visit_stmt(stmt);
+        }
+    }
+
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         if let Stmt::Match(switch) = stmt {
             let place = (self.module.id, self.module.node);
@@ -133,7 +140,14 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'a, '_, '_> {
         let place = (self.module.id, self.module.node);
         self.found.seen.check((expr, &self.parents), self.holder, place, self.resolver);
         let test = (expr, self.condition(expr));
-        self.found.switches.test(test, self.function(), place, self.resolver);
+        // `not isinstance(x, A)` is a guard: it holds each kind that it does not name.
+        if !matches!(self.parents.last(), Some(AnyNodeRef::ExprUnaryOp(not)) if not.op == UnaryOp::Not)
+        {
+            self.found.switches.test(test, self.function(), place, self.resolver);
+        }
+        if let Expr::If(choice) = expr {
+            self.found.switches.chosen(choice, self.function());
+        }
         match expr {
             Expr::Name(name) if name.ctx != ExprContext::Store => self.refer(expr),
             Expr::Attribute(_) => self.refer(expr),

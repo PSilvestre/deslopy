@@ -290,6 +290,15 @@ The same switch in two functions or more: `isinstance` over subclasses of one cl
 of one enum's members or of the same strings. A new kind must be added to each switch. It warns,
 because the switch can be the simpler design.
 
+- A switch with a default is partial on purpose, and is not reported: a new kind gets the
+  default, and needs no arm. The default is an `else`, a last `case _`, or, when each arm
+  returns, raises, continues or breaks, the code after the switch. A default that raises is
+  none: each kind needs an arm. A conditional expression always has a default.
+- A switch is partial when one of its branches gives a default value and none raises. A
+  default can give a wrong value to a new kind, as `cost` gives `0`: that is not seen.
+- A test outside an `if`, a `match` or a conditional expression, as
+  `any(isinstance(x, A) for x in xs)`, is a filter.
+
 - A switch that ends in `assert_never` is exhaustive: a type checker finds each switch that a
   new kind misses. It is not reported. A `match` that names each member today is reported: no
   checker finds the member that it misses tomorrow.
@@ -301,8 +310,8 @@ because the switch can be the simpler design.
   `op.kind == "F"` and `job.mode == "F"` are other kinds. A switch on another value, such as a
   local variable, joins the attribute with which it shares the most strings. It does not join
   two attributes into one group.
-- A test with `!=`, `is not` or `not in` is a guard: it holds each kind that it does not name, a
-  new kind too. Tests that `and` or `or` join are one test, a filter.
+- A test with `!=`, `is not`, `not in` or `not isinstance` is a guard: it holds each kind that
+  it does not name, a new kind too. Tests that `and` or `or` join are one test, a filter.
 - It reads `isinstance`, comparisons and `match` in functions, not in module code.
 - A switch over classes that share no base class of the project is not reported.
 - The history finds the kinds and the tests of a switch in each commit's lines by their names,

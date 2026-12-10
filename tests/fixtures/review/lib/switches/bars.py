@@ -6,7 +6,7 @@ def style(bar: Bar) -> str:
         return "solid"
     if bar.kind in ("send", "recv"):
         return "hatched"
-    return ""
+    raise ValueError(bar.kind)
 
 
 def timing(bar: Bar) -> int:
@@ -15,7 +15,7 @@ def timing(bar: Bar) -> int:
         return 1
     if kind in ("send", "recv"):
         return 2
-    return 0
+    raise ValueError(kind)
 
 
 def run(transfer: Transfer) -> None:
