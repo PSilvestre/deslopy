@@ -833,7 +833,8 @@ fn functions_that_switch_on_the_same_kinds_are_a_repeated_switch_that_only_warns
     }
     // A test of several kinds at once is a filter, and so are tests that `or` joins. A test with
     // `is not` is a guard. A method of the enum is the enum's own. A switch that ends in
-    // `assert_never` is exhaustive.
+    // `assert_never` is exhaustive. A switch with a default that gives a value, an `else`, a
+    // `case _` or the code after it, is partial: a new kind needs no arm.
     assert_eq!(
         keys(&project),
         [

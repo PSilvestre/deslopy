@@ -12,7 +12,7 @@ def area(shape: Shape) -> float:
         return 1.0
     if isinstance(shape, Triangle):
         return 0.5
-    return 0.0
+    raise ValueError(shape)
 
 
 def name(shape: Shape) -> str:
@@ -23,7 +23,29 @@ def name(shape: Shape) -> str:
             return "square"
         case Triangle():
             return "triangle"
-    return "shape"
+        case _:
+            raise ValueError(shape)
+
+
+def drawn(shape: Shape) -> None:
+    # A default: a new shape is not drawn, and needs no arm.
+    if isinstance(shape, Circle):
+        print("o")
+    elif isinstance(shape, Square):
+        print("[]")
+    elif isinstance(shape, Triangle):
+        print("^")
+    else:
+        print("?")
+
+
+def round_(shape: Shape) -> bool:
+    match shape:
+        case Circle():
+            return True
+        case Square() | Triangle():
+            return False
+    return False
 
 
 def corners(shape: Plain) -> int:
@@ -47,7 +69,9 @@ def paint(color: Color) -> str:
         return "#f00"
     elif color == Color.GREEN:
         return "#0f0"
-    return "#00f"
+    elif color == Color.BLUE:
+        return "#00f"
+    raise ValueError(color)
 
 
 def warm(color: Color) -> bool:
@@ -56,7 +80,8 @@ def warm(color: Color) -> bool:
             return True
         case Color.GREEN | Color.BLUE:
             return False
-    return False
+        case _:
+            raise ValueError(color)
 
 
 def blend(color: Color, soft: bool) -> list[str]:
@@ -78,7 +103,15 @@ def unit(mode: str) -> str:
         return "ms"
     if mode == "slow":
         return "s"
-    return "?"
+    raise ValueError(mode)
+
+
+def log(mode: str) -> None:
+    # No default: each mode needs an arm.
+    if mode == "fast":
+        print("quick")
+    elif mode == "slow":
+        print("careful")
 
 
 def budget(mode: str) -> int:
@@ -92,3 +125,4 @@ def known(mode: str) -> bool:
 def show(shape: Shape, color: Color, mode: str) -> None:
     print(area(shape), name(shape), plain(shape), corners(Circle()), paint(color), warm(color), color.label())
     print(unit(mode), budget(mode), known(mode), blend(color, True), bright([color]))
+    print(drawn(shape), round_(shape), log(mode))

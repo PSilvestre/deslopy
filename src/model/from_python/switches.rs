@@ -21,11 +21,20 @@
 //! own. A switch that ends in `assert_never` is exhaustive: a type checker
 //! finds each switch that a new kind misses. A run on a scope counts the
 //! switches in it, over kinds defined in it.
+//!
+//! A switch with a default is partial on purpose: a new kind gets the default,
+//! and needs no arm. The default is an `else` or a last `case _`, or, when each
+//! arm leaves, the code after the switch. A default that raises is none: each
+//! kind that the switch takes needs an arm. A switch is partial when one of
+//! its branches gives a value and none raises. A switch branches: a test
+//! outside an `if`, a `match` or a conditional expression, as
+//! `any(isinstance(x, A) for x in xs)`, is a filter. `not isinstance(x, A)` is
+//! a guard.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use ruff_python_ast::comparable::ComparableExpr;
-use ruff_python_ast::{CmpOp, Expr, Pattern, StmtMatch};
+use ruff_python_ast::{CmpOp, Expr, ExprIf, Pattern, Stmt, StmtMatch};
 use ruff_text_size::{Ranged, TextSize};
 
 use super::definitions::{last_name, shape};
@@ -40,6 +49,9 @@ pub(super) struct Switches {
     tests: Vec<Test>,
     /// The values, by function, that `assert_never` takes.
     exhaustive: HashSet<(ItemId, u64)>,
+    /// The arms of `if` chains, `match`es and conditional expressions, by function, each with
+    /// the default of its branch.
+    defaults: HashMap<(ItemId, TextSize), Default>,
 }
 
 /// A test, in a function, of a value against one kind.
@@ -63,6 +75,17 @@ enum Kind {
     /// A member of an enum.
     Member(ItemId),
     Text(String),
+}
+
+/// What a branch does with a kind that none of its arms names.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Default {
+    /// It gives a value: an `else`, a last `case _`, or the code after arms that each leave.
+    Value,
+    /// It raises: each kind needs an arm.
+    Raises,
+    /// It goes on past the branch: the arm of a kind may be further on.
+    Neither,
 }
 
 /// The tests of a value in one function.
@@ -144,6 +167,55 @@ impl Switches {
         }
     }
 
+    /// Notes the arms of `stmt`, an `if` chain or a `match` that `rest` follows, in `function`,
+    /// if it has a default.
+    pub(super) fn branched(&mut self, stmt: &Stmt, rest: &[Stmt], function: Option<ItemId>) {
+        let Some(function) = function else { return };
+        let (arms, other): (Vec<(TextSize, &[Stmt])>, _) = match stmt {
+            Stmt::If(chain) => {
+                let mut arms = vec![(chain.test.start(), &chain.body[..])];
+                let mut other = None;
+                for clause in &chain.elif_else_clauses {
+                    match &clause.test {
+                        Some(test) => arms.push((test.start(), &clause.body)),
+                        None => other = Some(&clause.body[..]),
+                    }
+                }
+                (arms, other)
+            }
+            Stmt::Match(switch) => {
+                let (cases, other) = match switch.cases.split_last() {
+                    Some((last, cases))
+                        if last.guard.is_none() && last.pattern.is_irrefutable() =>
+                    {
+                        (cases, Some(&last.body[..]))
+                    }
+                    _ => (&switch.cases[..], None),
+                };
+                (cases.iter().map(|case| (case.pattern.start(), &case.body[..])).collect(), other)
+            }
+            _ => return,
+        };
+        let default = |last: Option<&Stmt>| {
+            if last.is_some_and(Stmt::is_raise_stmt) { Default::Raises } else { Default::Value }
+        };
+        let default = match other {
+            Some(other) => default(other.last()),
+            // The code after the switch is its default, past the tests that leave too.
+            None if arms.iter().all(|(_, body)| leaves(body)) => {
+                default(rest.iter().find(|stmt| !continues(stmt)))
+            }
+            None => Default::Neither,
+        };
+        self.defaults.extend(arms.iter().map(|&(arm, _)| ((function, arm), default)));
+    }
+
+    /// Notes the arm of `choice`, which has a default, in `function`.
+    pub(super) fn chosen(&mut self, choice: &ExprIf, function: Option<ItemId>) {
+        let arm = function.map(|function| ((function, choice.test.start()), Default::Value));
+        self.defaults.extend(arm);
+    }
+
     fn note(
         &mut self,
         function: ItemId,
@@ -170,7 +242,14 @@ impl Switches {
         for test in self.tests.iter().filter(|test| model.in_scope(test.module)) {
             tested.entry((test.function, test.subject)).or_default().push(test);
         }
-        tested.retain(|switch, _| !self.exhaustive.contains(switch));
+        // A test outside a branch, as `any(isinstance(x, A) for x in xs)`, is a filter.
+        tested.retain(|switch, tests| {
+            let arms = tests.iter().filter_map(|test| self.defaults.get(&(switch.0, test.arm)));
+            let defaults: HashSet<Default> = arms.copied().collect();
+            let partial =
+                defaults.contains(&Default::Value) && !defaults.contains(&Default::Raises);
+            !self.exhaustive.contains(switch) && !defaults.is_empty() && !partial
+        });
         let mut families: BTreeMap<ItemId, Vec<Switch>> = BTreeMap::new();
         let mut enums: BTreeMap<ItemId, Vec<Switch>> = BTreeMap::new();
         let mut strings = Vec::new();
@@ -399,4 +478,24 @@ fn finding(
         notes: Vec::new(),
         kinds,
     })
+}
+
+/// Whether `body` leaves its block at its end: it returns, raises, or goes on to the next turn of
+/// a loop, or out of it.
+fn leaves(body: &[Stmt]) -> bool {
+    matches!(
+        body.last(),
+        Some(Stmt::Return(_) | Stmt::Raise(_) | Stmt::Continue(_) | Stmt::Break(_))
+    )
+}
+
+/// Whether `stmt` is an `if` with no `else` whose arms each leave: more tests of a switch, or a
+/// guard, before its default.
+fn continues(stmt: &Stmt) -> bool {
+    let Stmt::If(chain) = stmt else { return false };
+    leaves(&chain.body)
+        && chain
+            .elif_else_clauses
+            .iter()
+            .all(|clause| clause.test.is_some() && leaves(&clause.body))
 }

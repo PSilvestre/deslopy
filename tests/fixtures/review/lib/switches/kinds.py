@@ -12,11 +12,19 @@ class Job:
 
 
 def window(op: Op) -> int:
-    return 1 if op.kind == "F" else 2 if op.kind == "B" else 0
+    if op.kind == "F":
+        return 1
+    if op.kind == "B":
+        return 2
+    raise ValueError(op.kind)
 
 
 def cost(job: Job) -> int:
-    return 3 if job.perf_kind == "F" else 4 if job.perf_kind == "B" else 0
+    if job.perf_kind == "F":
+        return 3
+    if job.perf_kind == "B":
+        return 4
+    raise ValueError(job.perf_kind)
 
 
 class Bar:
