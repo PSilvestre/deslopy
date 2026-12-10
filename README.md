@@ -98,7 +98,7 @@ long-file.lines = 3000
 ```yaml
 # Builds deslopy from source, which needs Rust.
 - repo: https://github.com/PSilvestre/deslopy
-  rev: v0.4.0
+  rev: v0.5.0
   hooks:
     - id: deslopy
       args: [--baseline, .deslopy.baseline]
