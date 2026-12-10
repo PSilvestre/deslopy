@@ -361,6 +361,12 @@ fn a_module_cycle_stays_one_through_a_re_export_or_an_annotation_until_code_move
         assert_eq!(variant_keys("module_cycle", Some(variant)), cycle, "{variant}");
     }
     assert_eq!(variant_keys("module_cycle", Some("moved")), Vec::<String>::new());
+    // A package can hold two layers: a module that the circle uses, and one that uses it.
+    let layered = run(&project("module_cycle", Some("layered"), "layered"), &[]);
+    assert!(layered.stdout.contains(
+        "`net.wire` holds two layers: the circle uses `wire.limits`, and `wire.server` uses the \
+         circle; move one layer out of `wire`"
+    ));
 }
 
 #[test]
