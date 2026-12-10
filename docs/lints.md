@@ -99,7 +99,9 @@ Things that know each other in a circle, across modules or more than `held-in-mi
 ## field-leak
 
 Code outside a class that works on an attribute the class guards. A class guards the attributes
-that a method of its own uses, when it keeps one of its attributes to itself. Code outside is
+that a method of its own uses together with an attribute that the class keeps to itself, in the
+method or in the methods of the class that it calls: the method keeps them in step. What other
+methods keep does not change this. Code outside is
 code outside the module that defines the class, and outside the modules that define its
 subclasses: a module hides what it defines.
 
