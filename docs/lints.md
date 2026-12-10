@@ -245,12 +245,14 @@ Each of them must know of a value that only the last one needs: Ousterhout's pas
 variable. It warns.
 
 ```text
-warning[pass-through-parameter]: `jobs.report.report` takes `width` only to hand it on: 3 functions in a row pass it without a use, to `jobs.report.render`
+warning[pass-through-parameter]: `jobs.report.report` takes `width` only to hand it on: 3 functions in a row pass it without a use, to `jobs.text.render`
   --> src/jobs/report.py:13:1
   = note: it is handed on at src/jobs/report.py:6:1, src/jobs/report.py:10:1, src/jobs/report.py:14:1
-  = note: the path: `jobs.report.report` → `jobs.report.page` → `jobs.report.section` → `jobs.report.render`
+  = note: the path: `jobs.report.report` → `jobs.report.page` → `jobs.report.section` → `jobs.text.render`
 ```
 
+- A chain counts when it reaches another module. The helpers of one module, which hand a value
+  to each other, are its own: no other module's interface carries the value.
 - A function hands a parameter on when its one use is an argument of one call of the project.
   A function that hands it to two calls or more works with it.
 - A function's first parameter, after `self` or `cls`, is what it works on. To hand it to a helper
