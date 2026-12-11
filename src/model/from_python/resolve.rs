@@ -63,7 +63,7 @@ pub(super) type Outside = Vec<(String, String)>;
 /// `immutable` in `[tool.deslopy]` of `project`, a parsed `pyproject.toml`
 /// at `path`, else [`IMMUTABLE_OUTSIDE`].
 pub(super) fn outside(project: &toml::Table, path: &str) -> Result<Outside, Error> {
-    let set = project.get("tool").and_then(|tool| tool.get("deslopy")?.get("immutable"));
+    let set = crate::setting(project, "immutable");
     let invalid =
         || Error::new(format!("{path}: `tool.deslopy.immutable`: a list of `package.Class`"));
     let names: Vec<&str> = match set {
@@ -101,14 +101,15 @@ impl<'a, 'db> Resolver<'a, 'db> {
     pub(super) fn new(
         model: &'a SemanticModel<'db>,
         sites: &'a Sites,
-        (values, outside): (&'a Values, &'a Outside),
+        values: &'a Values,
+        outside: &'a Outside,
     ) -> Resolver<'a, 'db> {
         Resolver { model, sites, values, outside }
     }
 
     /// The same, in the model of a string annotation.
     pub(super) fn within<'b>(&'b self, model: &'b SemanticModel<'db>) -> Resolver<'b, 'db> {
-        Resolver { model, sites: self.sites, values: self.values, outside: self.outside }
+        Resolver { model, ..*self }
     }
 
     /// The item defined at `at` in the module.
@@ -289,7 +290,7 @@ impl<'a, 'db> Resolver<'a, 'db> {
 
     /// Whether ty finds that `expr` has no value: the code that holds it never runs.
     pub(super) fn unreachable(&self, expr: &Expr) -> bool {
-        self.type_of(expr).is_some_and(|ty| self.written(ty) == "Never")
+        self.type_of(expr).is_some_and(|ty| matches!(ty, Type::Never))
     }
 
     /// Whether ty knows the one value of `expr`: a literal or an enum member, as a constant holds.
@@ -326,8 +327,7 @@ impl<'a, 'db> Resolver<'a, 'db> {
 
     /// Whether the value of `expr` is an object of a class of the project.
     pub(super) fn project_object(&self, expr: ExprRef<'_>) -> bool {
-        let site = self.type_of(&expr).and_then(|ty| self.site(ty, is_class));
-        site.is_some_and(|site| self.sites.contains_key(&site))
+        self.type_of(&expr).and_then(|ty| self.site(ty, is_class)).is_some()
     }
 
     /// The member of an enum of the project that `expr` is.
@@ -377,7 +377,7 @@ impl<'a, 'db> Resolver<'a, 'db> {
 
     /// Whether `expr` is a bound method, whose call passes its receiver itself.
     pub(super) fn bound(&self, expr: &Expr) -> bool {
-        self.type_of(expr).is_some_and(|ty| self.written(ty).starts_with("bound method "))
+        self.type_of(expr).is_some_and(|ty| matches!(ty, Type::BoundMethod(_)))
     }
 
     /// `ty` as ty writes it.

@@ -18,6 +18,7 @@ use super::inherit::{bare, below, reached};
 use super::interfaces::Class;
 use crate::limits::Limit;
 use crate::model::{Finding, ItemId, Model, Smell};
+use crate::words::listed;
 
 /// A kind, and the class of it in each of two hierarchies.
 type Pair<'m> = (&'m str, ItemId, ItemId);
@@ -133,12 +134,7 @@ fn finding(
     model: &Model,
 ) -> Finding {
     let [first, second] = bases.map(|base| model.qualified(base));
-    let shown = Limit::HeldInMind.get();
-    let mut kinds: Vec<String> =
-        pairs.iter().take(shown).map(|(kind, ..)| format!("`{kind}`")).collect();
-    if pairs.len() > shown {
-        kinds.push(format!("+{} more", pairs.len() - shown));
-    }
+    let kinds: Vec<String> = pairs.iter().map(|(kind, ..)| format!("`{kind}`")).collect();
     let class = written[&bases[0]];
     let subclasses = pairs.iter().flat_map(|&(_, one, other)| [one, other]);
     let others = std::iter::once(bases[1]).chain(subclasses);
@@ -148,7 +144,7 @@ fn finding(
         message: format!(
             "The subclasses of `{first}` and `{second}` come in pairs: {} kinds have a class in each, {}",
             pairs.len(),
-            kinds.join(", ")
+            listed(&kinds)
         ),
         module: model.items[bases[0].index()].owner,
         at: class.at,

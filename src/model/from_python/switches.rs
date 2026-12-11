@@ -51,7 +51,7 @@ pub(super) struct Switches {
     exhaustive: HashSet<(ItemId, u64)>,
     /// The arms of `if` chains, `match`es and conditional expressions, by function, each with
     /// the default of its branch.
-    defaults: HashMap<(ItemId, TextSize), Default>,
+    defaults: HashMap<(ItemId, TextSize), Fallback>,
 }
 
 /// A test, in a function, of a value against one kind.
@@ -79,7 +79,7 @@ enum Kind {
 
 /// What a branch does with a kind that none of its arms names.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Default {
+enum Fallback {
     /// It gives a value: an `else`, a last `case _`, or the code after arms that each leave.
     Value,
     /// It raises: each kind needs an arm.
@@ -197,7 +197,7 @@ impl Switches {
             _ => return,
         };
         let default = |last: Option<&Stmt>| {
-            if last.is_some_and(Stmt::is_raise_stmt) { Default::Raises } else { Default::Value }
+            if last.is_some_and(Stmt::is_raise_stmt) { Fallback::Raises } else { Fallback::Value }
         };
         let default = match other {
             Some(other) => default(other.last()),
@@ -205,14 +205,14 @@ impl Switches {
             None if arms.iter().all(|(_, body)| leaves(body)) => {
                 default(rest.iter().find(|stmt| !continues(stmt)))
             }
-            None => Default::Neither,
+            None => Fallback::Neither,
         };
         self.defaults.extend(arms.iter().map(|&(arm, _)| ((function, arm), default)));
     }
 
     /// Notes the arm of `choice`, which has a default, in `function`.
     pub(super) fn chosen(&mut self, choice: &ExprIf, function: Option<ItemId>) {
-        let arm = function.map(|function| ((function, choice.test.start()), Default::Value));
+        let arm = function.map(|function| ((function, choice.test.start()), Fallback::Value));
         self.defaults.extend(arm);
     }
 
@@ -224,13 +224,17 @@ impl Switches {
         (file, module): (FileId, NodeId),
         (resolver, at): (&Resolver<'_, '_>, impl Ranged + Copy),
     ) {
+        if kinds.is_empty() {
+            return;
+        }
         let field = match &resolver.items(subject)[..] {
-            [field] if !kinds.is_empty() => Some(*field),
+            [field] => Some(*field),
             _ => None,
         };
         let subject = shape(ComparableExpr::from(subject));
+        let (at, quote) = ((file, resolver.line(at)), resolver.quote(at));
         for kind in kinds {
-            let (at, quote) = ((file, resolver.line(at)), resolver.quote(at));
+            let quote = quote.clone();
             self.tests.push(Test { function, subject, field, arm, kind, module, at, quote });
         }
     }
@@ -245,9 +249,9 @@ impl Switches {
         // A test outside a branch, as `any(isinstance(x, A) for x in xs)`, is a filter.
         tested.retain(|switch, tests| {
             let arms = tests.iter().filter_map(|test| self.defaults.get(&(switch.0, test.arm)));
-            let defaults: HashSet<Default> = arms.copied().collect();
+            let defaults: HashSet<Fallback> = arms.copied().collect();
             let partial =
-                defaults.contains(&Default::Value) && !defaults.contains(&Default::Raises);
+                defaults.contains(&Fallback::Value) && !defaults.contains(&Fallback::Raises);
             !self.exhaustive.contains(switch) && !defaults.is_empty() && !partial
         });
         let mut families: BTreeMap<ItemId, Vec<Switch>> = BTreeMap::new();

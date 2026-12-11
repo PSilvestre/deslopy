@@ -97,29 +97,26 @@ impl Db {
         roots: Vec<SystemPathBuf>,
         named: Option<(SystemPathBuf, SysPrefixPathOrigin)>,
     ) -> Result<Vec<SystemPathBuf>, Error> {
-        let failed = |error: &dyn std::fmt::Display| Error::new(format!("ty: {error}"));
         let environment = match named {
-            Some((path, origin)) => Some(
-                PythonEnvironment::new(path, origin, &self.system)
-                    .map_err(|error| failed(&error))?,
-            ),
+            Some((path, origin)) => {
+                Some(PythonEnvironment::new(path, origin, &self.system).map_err(ty_error)?)
+            }
             None => {
                 PythonEnvironment::discover(Some(self.system.current_directory()), &self.system)
-                    .map_err(|error| failed(&error))?
+                    .map_err(ty_error)?
             }
         };
         let mut paths = SearchPathSettings::new(roots);
         let mut python_version = PythonVersionWithSource::default();
         if let Some(environment) = &environment {
-            paths.site_packages_paths = (environment.site_packages_paths(&self.system))
-                .map_err(|error| failed(&error))?
-                .into_vec();
+            paths.site_packages_paths =
+                (environment.site_packages_paths(&self.system)).map_err(ty_error)?.into_vec();
             python_version =
                 environment.python_version_from_metadata().cloned().unwrap_or_default();
         }
         let search_paths = paths
             .to_search_paths(&self.system, &self.vendored, &FallibleStrategy)
-            .map_err(|error| failed(&error))?;
+            .map_err(ty_error)?;
         let settings = ProgramSettings {
             python_version,
             search_paths,
@@ -261,4 +258,9 @@ impl ty_python_semantic::Db for Db {
     fn dyn_clone(&self) -> Box<dyn ty_python_semantic::Db> {
         Box::new(self.clone())
     }
+}
+
+/// An error of ty, as deslopy reports it.
+fn ty_error(error: impl std::fmt::Display) -> Error {
+    Error::new(format!("ty: {error}"))
 }

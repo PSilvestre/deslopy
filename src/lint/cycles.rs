@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Diagnostic, Lint, Tie, circle_report, counted, files_where, listed};
 use crate::graph::circles;
 use crate::model::{Model, NodeId, Tree};
+use crate::words::agreeing;
 
 pub(super) fn check(model: &Model) -> Vec<Diagnostic> {
     let tree = &model.tree;
@@ -96,7 +97,7 @@ fn layers(model: &Model, members: &[NodeId], inner: &Inner) -> Vec<String> {
         };
         let both: Vec<NodeId> = used.intersection(&using).copied().collect();
         let verb = |modules: &[NodeId], one: &str, more: &str| {
-            format!("{} {}", names(modules), if modules.len() == 1 { one } else { more })
+            format!("{} {}", names(modules), agreeing(modules.len(), one, more))
         };
         let both = match &both[..] {
             [] => String::new(),

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use ruff_db::system::SystemPathBuf;
 use ty_python_semantic::{PythonEnvironment, SysPrefixPathOrigin};
 
-use crate::limits::Limit;
+use crate::words::{agreeing, counted, listed};
 use crate::{Error, TOOL};
 
 /// The environment that the user names, and where they name it.
@@ -22,15 +22,11 @@ pub(super) fn named(
     project: &toml::Table,
     flag: Option<&Path>,
 ) -> Result<Option<(SystemPathBuf, SysPrefixPathOrigin)>, Error> {
-    let utf8 = |path: &Path| {
-        SystemPathBuf::from_path_buf(path.to_path_buf())
-            .map_err(|path| Error::new(format!("{}: not a UTF-8 path", path.display())))
-    };
     if let Some(path) = flag {
         return Ok(Some((utf8(path)?, SysPrefixPathOrigin::PythonCliFlag)));
     }
     let pyproject = root.join("pyproject.toml");
-    let set = project.get("tool").and_then(|tool| tool.get("deslopy")?.get("environment"));
+    let set = crate::setting(project, "environment");
     let Some(set) = set.and_then(|environment| environment.get("python")) else {
         return Ok(None);
     };
@@ -39,6 +35,12 @@ pub(super) fn named(
     })?;
     let origin = SysPrefixPathOrigin::ConfigFileSetting(Arc::new(utf8(&pyproject)?), None);
     Ok(Some((utf8(&root.join(path))?, origin)))
+}
+
+/// `path` as ty takes it.
+pub(super) fn utf8(path: &Path) -> Result<SystemPathBuf, Error> {
+    SystemPathBuf::from_path_buf(path.to_path_buf())
+        .map_err(|path| Error::new(format!("{}: not a UTF-8 path", path.display())))
 }
 
 /// What `[project] dependencies` requires on all platforms, with no marker
@@ -84,16 +86,9 @@ pub(super) fn warn(required: &Required, environment: Option<&PythonEnvironment>)
     if missing.is_empty() {
         return;
     }
-    let shown = Limit::HeldInMind.get();
-    let mut names: Vec<String> =
-        missing.iter().take(shown).map(|name| format!("`{name}`")).collect();
-    if missing.len() > shown {
-        names.push(format!("+{} more", missing.len() - shown));
-    }
-    let (count, verb) = match missing.len() {
-        1 => ("1 distribution".to_owned(), "is"),
-        count => (format!("{count} distributions"), "are"),
-    };
+    let names: Vec<String> = missing.iter().map(|name| format!("`{name}`")).collect();
+    let count = counted(missing.len(), "distribution");
+    let verb = agreeing(missing.len(), "is", "are");
     let read = match environment {
         Some(environment) => {
             format!(
@@ -104,7 +99,7 @@ pub(super) fn warn(required: &Required, environment: Option<&PythonEnvironment>)
         }
         None => "it found no Python environment".to_owned(),
     };
-    let names = names.join(", ");
+    let names = listed(&names);
     eprintln!(
         "{TOOL}: {count} that `[project] dependencies` requires {verb} not installed: {names}"
     );

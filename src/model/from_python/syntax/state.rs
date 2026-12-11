@@ -36,6 +36,7 @@ use crate::limits::Limit;
 use crate::model::from_python::definitions::{last_name, receiver, statements};
 use crate::model::from_python::{Origin, Source};
 use crate::model::{Finding, NodeId, Smell};
+use crate::words::{agreeing, listed};
 
 /// A finding for each order that a class in `body` makes its callers keep,
 /// and for each class that sets up more attributes than a reader can follow.
@@ -62,13 +63,13 @@ pub(super) fn find(
             let attributes = quoted(&order.attributes).join(", ");
             let needed = quoted(&needing).join(", ");
             let (first, message) = if set {
-                let fails = if needing.len() == 1 { "fails" } else { "fail" };
+                let fails = agreeing(needing.len(), "fails", "fail");
                 let message = format!(
                     "`{name}` makes its callers call {setter} first: {needed} {fails} until it sets {attributes}"
                 );
                 (setters, message)
             } else {
-                let it = if needing.len() == 1 { "it fails" } else { "they fail" };
+                let it = agreeing(needing.len(), "it fails", "they fail");
                 let message = format!(
                     "`{name}` makes its callers call {needed} before {setter}: {it} once {setter} sets {attributes}"
                 );
@@ -260,7 +261,7 @@ impl<'a> Methods<'a> {
         });
         let mut notes: Vec<String> = (groups.iter().skip(1).take(Limit::HeldInMind.get() - 1))
             .map(|(attributes, methods)| {
-                let uses = if methods.len() == 1 { "uses" } else { "use" };
+                let uses = agreeing(methods.len(), "uses", "use");
                 format!(
                     "{} go together: {} {uses} them and no other attribute",
                     some(attributes),
@@ -389,11 +390,7 @@ fn wide(
 
 /// `names`, quoted, up to what a reader holds in mind.
 fn some(names: &[&str]) -> String {
-    let shown = quoted(&names[..names.len().min(Limit::HeldInMind.get())]).join(", ");
-    match names.len().saturating_sub(Limit::HeldInMind.get()) {
-        0 => shown,
-        more => format!("{shown} and {more} more"),
-    }
+    listed(&quoted(names))
 }
 
 /// The attributes of `receiver` that `test` is true for while they are

@@ -61,6 +61,7 @@ use super::interfaces::Class;
 use super::resolve::Resolver;
 use crate::limits::Limit;
 use crate::model::{FileId, Finding, ItemId, ItemKind, Model, NodeId, Smell, Wrapper};
+use crate::words::{agreeing, counted};
 
 /// Decorators that leave a function's parameters as they are.
 const PLAIN: [&str; 5] = ["cache", "classmethod", "lru_cache", "override", "staticmethod"];
@@ -354,8 +355,7 @@ impl Seen {
         }
     }
 
-    /// A finding for each parameter that lets in `None`, which no call
-    /// passes, and for each attribute a check asks a class for.
+    /// The findings of `over-validation`, `literal-flag` and `pass-through-parameter`.
     pub(super) fn settle(self, model: &Model, classes: &[Class]) -> Vec<Finding> {
         let kinds = Kinds {
             foreign: classes.iter().filter(|class| class.foreign).map(|class| class.item).collect(),
@@ -380,32 +380,26 @@ impl Seen {
             let named = |parameter: &Parameter| check.subject.as_deref() == Some(&parameter.name);
             signature.is_some_and(|signature| signature.optional.iter().any(named))
         };
-        let exported = |item: ItemId| {
-            let parent = model.items[item.index()].parent;
-            self.exported.contains(&item)
-                || parent.is_some_and(|class| self.exported.contains(&class))
-        };
-        let mut by_key: BTreeMap<String, Vec<&Check>> = BTreeMap::new();
+        let exported = |item: ItemId| self.exported(model, item);
+        let mut by_key: BTreeMap<(String, &str), Vec<&Check>> = BTreeMap::new();
         let reported = self.checks.iter().filter(|check| !check.holder.is_some_and(exported));
         for check in reported.filter(|check| !honest(check)) {
             let holder = check
                 .holder
                 .map_or_else(|| model.tree.display(check.module), |item| model.qualified(item));
-            by_key.entry(format!("{holder}: {}", check.written)).or_default().push(check);
+            by_key.entry((holder, &check.written)).or_default().push(check);
         }
         by_key
             .into_iter()
-            .map(|(key, checks)| {
+            .map(|((holder, written), checks)| {
                 let first = checks[0];
                 let answer = if first.answer { "True" } else { "False" };
-                let holder = key.split(": ").next().unwrap_or_default();
                 Finding {
                     smell: Smell::DecidedCheck,
                     message: format!(
-                        "`{holder}` checks `{}`, which the types say is always {answer}",
-                        first.written
+                        "`{holder}` checks `{written}`, which the types say is always {answer}"
                     ),
-                    key,
+                    key: format!("{holder}: {written}"),
                     module: first.module,
                     at: first.at,
                     quote: first.quote.clone(),
@@ -473,7 +467,15 @@ impl Seen {
         findings
     }
 
-    /// A finding for each parameter that lets in `None`, which no call passes.
+    /// Whether `item`, or its class, is in the package's interface: callers outside the project
+    /// can call it.
+    fn exported(&self, model: &Model, item: ItemId) -> bool {
+        let parent = model.items[item.index()].parent;
+        self.exported.contains(&item) || parent.is_some_and(|class| self.exported.contains(&class))
+    }
+
+    /// The findings of each function's signature: a parameter that lets in `None` that no call
+    /// passes, a literal flag, a result that is never `None`, and a pass-through.
     fn parameters(&self, model: &Model, kinds: &Kinds) -> Vec<Finding> {
         let items = &model.items;
         let methods: HashMap<(ItemId, &str), ItemId> = (items.iter().enumerate())
@@ -493,13 +495,14 @@ impl Seen {
                 .filter(|&&item| items[item.index()].kind == ItemKind::Type)
                 .filter_map(|&class| constructor(class)),
         );
+        // A call of a class calls its constructor.
+        let callee = |call: &Call| match items[call.target.index()].kind {
+            ItemKind::Type => constructor(call.target),
+            _ => Some(call.target),
+        };
         let mut calls: HashMap<ItemId, Vec<&Call>> = HashMap::new();
         for call in &self.calls {
-            let target = match items[call.target.index()].kind {
-                ItemKind::Type => constructor(call.target),
-                _ => Some(call.target),
-            };
-            if let Some(target) = target {
+            if let Some(target) = callee(call) {
                 calls.entry(target).or_default().push(call);
             }
         }
@@ -531,9 +534,7 @@ impl Seen {
         for (&function, signature) in &self.signatures {
             let item = &items[function.index()];
             let Some(seen) = calls.get(&function) else { continue };
-            let exported = self.exported.contains(&function)
-                || item.parent.is_some_and(|class| self.exported.contains(&class));
-            if fixed.contains(&function) || exported {
+            if fixed.contains(&function) || self.exported(model, function) {
                 continue;
             }
             let qualified = format!("{}.{}", model.tree.display(signature.module), item.name);
@@ -544,11 +545,11 @@ impl Seen {
                 findings.extend(over_validation(&qualified, signature, optional, seen));
             }
             if let Some((result, returns)) = &signature.result {
-                let returns = match returns {
-                    1 => "its 1 return never gives".to_owned(),
-                    count => format!("its {count} returns never give"),
-                };
-                let message = format!("`{qualified}` lets its result be None, but {returns} None");
+                let (returns, give) =
+                    (counted(*returns, "return"), agreeing(*returns, "gives", "give"));
+                let message = format!(
+                    "`{qualified}` lets its result be None, but its {returns} never {give} None"
+                );
                 let also = seen.iter().map(|call| call.site).collect();
                 findings.push(finding(
                     Smell::OverValidation,
@@ -560,10 +561,6 @@ impl Seen {
                 ));
             }
         }
-        let callee = |call: &Call| match items[call.target.index()].kind {
-            ItemKind::Type => constructor(call.target),
-            _ => Some(call.target),
-        };
         findings.extend(self.pass_throughs(model, &fixed, callee));
         findings
     }
@@ -646,18 +643,17 @@ impl<'a> Chains<'a> {
                 heads.entry(hand.0).or_default().push((count, hand.1));
             }
         }
+        // The helpers of one module are its own: no other module's interface carries the value.
+        let module = |function: &ItemId| model.items[function.index()].owner;
+        let crosses = |path: &[ItemId]| path.iter().any(|f| module(f) != module(&path[0]));
         let mut findings = Vec::new();
-        for (function, mut handed) in heads {
-            // The helpers of one module are its own: no other module's interface carries the value.
-            let module = |function: &ItemId| model.items[function.index()].owner;
-            let crosses = |path: &[ItemId]| path.iter().any(|f| module(f) != module(&path[0]));
-            handed.retain(|&(_, name)| crosses(&self.longest((function, name)).0));
-            if handed.is_empty() {
-                continue;
-            }
-            handed.sort_by_key(|&(count, name)| (std::cmp::Reverse(count), name));
-            let (count, name) = handed[0];
-            let (path, also) = self.longest((function, name));
+        for (function, handed) in heads {
+            let mut handed: Vec<_> = (handed.into_iter())
+                .map(|(count, name)| (count, name, self.longest((function, name))))
+                .filter(|(_, _, (path, _))| crosses(path))
+                .collect();
+            handed.sort_by_key(|&(count, name, _)| (std::cmp::Reverse(count), name));
+            let Some((count, name, (path, also))) = handed.first().cloned() else { continue };
             let names: Vec<String> =
                 path.iter().map(|&function| model.qualified(function)).collect();
             let signature = &signatures[&function];
@@ -674,7 +670,7 @@ impl<'a> Chains<'a> {
                 finding(Smell::PassThrough, &names[0], signature, parameter, message, also);
             found.notes.push(format!("the path: `{}`", names.join("` → `")));
             if handed.len() > 1 {
-                let others: Vec<&str> = handed[1..].iter().map(|&(_, name)| name).collect();
+                let others: Vec<&str> = handed[1..].iter().map(|&(_, name, _)| name).collect();
                 found.notes.push(format!("it hands on `{}` the same way", others.join("`, `")));
             }
             findings.push(found);

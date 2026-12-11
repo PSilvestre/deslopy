@@ -37,8 +37,9 @@ use std::process::{Command, Stdio};
 use std::thread::JoinHandle;
 
 use crate::limits::Limit;
-use crate::lint::{Diagnostic, counted};
+use crate::lint::Diagnostic;
 use crate::model::{FileId, Model, NodeId};
+use crate::words::counted;
 use crate::{Error, TOOL};
 
 /// The files that the history reads: Python, and not tests, as deslopy reads tests.
@@ -74,7 +75,7 @@ pub(crate) struct Log {
 /// What `history` in `[tool.deslopy]` of `project`, a parsed
 /// `pyproject.toml`, says: read the history, do not, or `None` for as it can.
 pub(crate) fn asked(project: &toml::Table) -> Result<Option<bool>, String> {
-    let set = project.get("tool").and_then(|tool| tool.get("deslopy")?.get("history"));
+    let set = crate::setting(project, "history");
     set.map(|set| set.as_bool().ok_or("`tool.deslopy.history`: true or false".to_owned()))
         .transpose()
 }
