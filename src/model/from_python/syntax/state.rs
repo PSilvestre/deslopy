@@ -33,7 +33,7 @@ use ruff_python_ast::{CmpOp, Expr, Stmt, StmtClassDef, UnaryOp};
 use ruff_text_size::{Ranged, TextSize};
 
 use crate::limits::Limit;
-use crate::model::from_python::definitions::{last_name, receiver, statements};
+use crate::model::from_python::definitions::{decorated, last_name, receiver, statements};
 use crate::model::from_python::{Origin, Source};
 use crate::model::{Finding, NodeId, Smell};
 use crate::words::{agreeing, listed};
@@ -134,10 +134,7 @@ impl<'a> Methods<'a> {
         let defined = || class.body.iter().filter_map(Stmt::as_function_def_stmt);
         methods.defined = defined().map(|method| method.name.as_str()).collect();
         for method in defined() {
-            let class_method = method
-                .decorator_list
-                .iter()
-                .any(|d| last_name(&d.expression) == Some("classmethod"));
+            let class_method = decorated(&method.decorator_list, "classmethod");
             if let Some(receiver) = receiver(method)
                 && !class_method
             {

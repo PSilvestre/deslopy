@@ -86,6 +86,8 @@ pub(crate) struct Paragraph {
     pub lines: (u32, u32),
     /// Its words, on one line.
     pub text: String,
+    /// Its first lines, as written.
+    pub quote: String,
 }
 
 /// A text for people to read, and its path from the project's root.

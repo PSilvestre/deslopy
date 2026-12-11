@@ -58,7 +58,8 @@ impl Syntax {
                 owners.iter().rev().find(|(first, last, _)| (*first..=*last).contains(&lines.0));
             let owner = owner.map_or(&origin.name, |(_, _, name)| name).clone();
             let (module, file) = (origin.node, origin.file);
-            self.paragraphs.push(Paragraph { owner, module, file, lines, text });
+            let quote = source.quote(lines.0, lines.1);
+            self.paragraphs.push(Paragraph { owner, module, file, lines, text, quote });
         }
         self.lines.push((origin, found));
     }

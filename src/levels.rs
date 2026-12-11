@@ -12,7 +12,9 @@
 //! be an extension point that nothing uses yet. `navigation` warns: a reader
 //! that reaches through a part may have no better way. `repeated-switch`,
 //! `copied-override` and `parallel-hierarchy` warn: they propose a design
-//! pattern, and the code may be simpler without it. The other lints are errors.
+//! pattern, and the code may be simpler without it. `pass-through-parameter`
+//! warns: the value may have no better place. `wall-of-text` warns: a reader
+//! may need the text as it is. The other lints are errors.
 
 use std::collections::BTreeMap;
 

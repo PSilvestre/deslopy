@@ -46,7 +46,21 @@ impl Overrides {
         file: FileId,
         resolver: &Resolver<'_, '_>,
     ) {
-        self.0.insert(item, methods(class, file, resolver));
+        let functions = class.body.iter().filter_map(Stmt::as_function_def_stmt);
+        let methods = functions.map(|function| {
+            let body = function.body.iter().filter(|stmt| !trivial(stmt, &function.name));
+            let steps = body.map(|stmt| {
+                let shape = shape(ComparableStmt::from(stmt));
+                let size = statements(std::slice::from_ref(stmt)).len();
+                Step { shape, size, quote: resolver.quote(stmt) }
+            });
+            Method {
+                name: function.name.to_string(),
+                at: (file, resolver.line(&function.name)),
+                steps: steps.collect(),
+            }
+        });
+        self.0.insert(item, methods.collect());
     }
 
     /// A finding for each method name whose overrides, in sibling classes,
@@ -69,26 +83,6 @@ impl Overrides {
         }
         findings
     }
-}
-
-/// The methods of `class`, written in `file`.
-fn methods(class: &StmtClassDef, file: FileId, resolver: &Resolver<'_, '_>) -> Vec<Method> {
-    let functions = class.body.iter().filter_map(Stmt::as_function_def_stmt);
-    functions
-        .map(|function| {
-            let body = function.body.iter().filter(|stmt| !trivial(stmt, &function.name));
-            let steps = body.map(|stmt| {
-                let shape = shape(ComparableStmt::from(stmt));
-                let size = statements(std::slice::from_ref(stmt)).len();
-                Step { shape, size, quote: resolver.quote(stmt) }
-            });
-            Method {
-                name: function.name.to_string(),
-                at: (file, resolver.line(&function.name)),
-                steps: steps.collect(),
-            }
-        })
-        .collect()
 }
 
 /// Whether `stmt`, in the method `method`, is a step that no Template Method

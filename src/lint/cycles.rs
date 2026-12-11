@@ -26,8 +26,7 @@ pub(super) fn check(model: &Model) -> Vec<Diagnostic> {
         if let Some((parent, user, used)) = siblings(tree, reference.from, item.owner) {
             let tie = ties.entry(parent).or_default().entry((user, used)).or_default();
             tie.add(model, reference.item, reference, user);
-            let within = |member: NodeId, of: NodeId| child_of(tree, member, of);
-            let ends = (within(user, reference.from), within(used, item.owner));
+            let ends = (child_of(tree, user, reference.from), child_of(tree, used, item.owner));
             let (from, to) = inner.entry((user, used)).or_default();
             from.extend(ends.0);
             to.extend(ends.1);
@@ -120,8 +119,7 @@ fn siblings(tree: &Tree, a: NodeId, b: NodeId) -> Option<(NodeId, NodeId, NodeId
     if parent == a || parent == b {
         return None;
     }
-    let child = |of: NodeId| tree.ancestors(of).find(|&node| tree.parent(node) == Some(parent));
-    Some((parent, child(a)?, child(b)?))
+    Some((parent, child_of(tree, parent, a)?, child_of(tree, parent, b)?))
 }
 
 fn diagnostic(

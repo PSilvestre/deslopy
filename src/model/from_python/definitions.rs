@@ -11,8 +11,8 @@ use ruff_db::files::File;
 use ruff_python_ast::statement_visitor::{self, StatementVisitor};
 use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor};
 use ruff_python_ast::{
-    AnyNodeRef, Expr, ExprCall, ExprContext, ExprLambda, ExprName, Parameter, Stmt, StmtClassDef,
-    StmtFunctionDef,
+    AnyNodeRef, Decorator, Expr, ExprCall, ExprContext, ExprLambda, ExprName, Parameter, Stmt,
+    StmtClassDef, StmtFunctionDef,
 };
 use ruff_text_size::{Ranged, TextSize};
 
@@ -93,8 +93,7 @@ impl<'a> Definitions<'a, '_> {
         self.visit_body(&class.body);
         for (method, receiver) in self.methods.pop().expect("pushed above") {
             // A property of a value derives a view of attributes that nothing changes.
-            let property =
-                method.decorator_list.iter().any(|d| last_name(&d.expression) == Some("property"));
+            let property = decorated(&method.decorator_list, "property");
             if value
                 && property
                 && let Some(&item) = self.named.get(&(Some(id), method.name.to_string()))
@@ -227,11 +226,22 @@ fn value_class(class: &StmtClassDef) -> bool {
 
 /// The first parameter of a method, unless it is static.
 pub(super) fn receiver(method: &StmtFunctionDef) -> Option<&Parameter> {
-    if method.decorator_list.iter().any(|d| last_name(&d.expression) == Some("staticmethod")) {
+    if decorated(&method.decorator_list, "staticmethod") {
         return None;
     }
     let parameters = &method.parameters;
     parameters.posonlyargs.iter().chain(&parameters.args).next().map(|first| &first.parameter)
+}
+
+/// Whether one of `decorators` is `name`: `property` for `@property`, `cache` for
+/// `@functools.cache()`.
+pub(super) fn decorated(decorators: &[Decorator], name: &str) -> bool {
+    decorators.iter().any(|decorator| last_name(&decorator.expression) == Some(name))
+}
+
+/// The class that a base names: `Generic` for `Generic[T]`.
+pub(super) fn base_class(base: &Expr) -> &Expr {
+    base.as_subscript_expr().map_or(base, |generic| &generic.value)
 }
 
 /// `override` for `@typing.override`, `cache` for `@functools.cache()`.
