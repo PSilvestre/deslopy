@@ -43,7 +43,7 @@ pub(crate) struct Levels(BTreeMap<Lint, Level>);
 impl Levels {
     /// The levels that `project`, a parsed `pyproject.toml`, sets.
     pub(crate) fn read(project: &toml::Table) -> Result<Levels, String> {
-        let lints = project.get("tool").and_then(|tool| tool.get("deslopy")?.get("lints"));
+        let lints = crate::setting(project, "lints");
         let Some(lints) = lints else { return Ok(Levels::default()) };
         let lints = lints.as_table().ok_or("`tool.deslopy.lints` is no table")?;
         let mut levels = BTreeMap::new();

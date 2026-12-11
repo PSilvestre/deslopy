@@ -168,7 +168,7 @@ static SET: OnceLock<BTreeMap<Limit, usize>> = OnceLock::new();
 /// Holds, for the rest of the run, the limits that `project`, a parsed
 /// `pyproject.toml`, sets. Call it before the model is built.
 pub(crate) fn read(project: &toml::Table) -> Result<(), String> {
-    let limits = project.get("tool").and_then(|tool| tool.get("deslopy")?.get("limits"));
+    let limits = crate::setting(project, "limits");
     let Some(limits) = limits else { return Ok(()) };
     let limits = limits.as_table().ok_or("`tool.deslopy.limits` is no table")?;
     let mut set = BTreeMap::new();

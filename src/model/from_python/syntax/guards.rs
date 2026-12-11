@@ -13,6 +13,7 @@ use crate::model::from_python::definitions::{last_name, statements};
 use crate::model::from_python::environment::Required;
 use crate::model::from_python::{Origin, Source};
 use crate::model::{Finding, Smell};
+use crate::words::agreeing;
 
 /// The errors a failed import raises.
 const ERRORS: [&str; 2] = ["ImportError", "ModuleNotFoundError"];
@@ -33,7 +34,7 @@ pub(super) fn find(
         let Some(mut whys) = whys.filter(|_| !modules.is_empty()) else { continue };
         whys.dedup();
         let names = modules.join("`, `");
-        let it = if modules.len() == 1 { "it" } else { "them" };
+        let it = agreeing(modules.len(), "it", "them");
         let message = format!(
             "`{}` guards the import of `{names}` against `ImportError`, but the project always has {it}: {}",
             origin.name,

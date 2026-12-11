@@ -48,8 +48,7 @@ pub(crate) fn build(
 ) -> Result<Model, Error> {
     let named = environment::named(root, project, python)?;
     let outside = resolve::outside(project, &root.join("pyproject.toml").display().to_string())?;
-    let root = SystemPathBuf::from_path_buf(root.to_path_buf())
-        .map_err(|path| Error::new(format!("{}: not a UTF-8 path", path.display())))?;
+    let root = environment::utf8(root)?;
     let mut db = Db::new(&root);
     let paths = db.python_files(&root);
     let layout = Layout::new(&root, &paths);
@@ -87,14 +86,14 @@ pub(crate) fn build(
     let mut inherited = inherit::Inherited::default();
     for &(file, _, _) in &sources {
         let semantic = db.semantic(file);
-        let resolver = Resolver::new(&semantic, &sites, (&values, &outside));
+        let resolver = Resolver::new(&semantic, &sites, &values, &outside);
         inherit::read(&resolver, &model.items, &db.parsed(file).syntax().body, &mut inherited);
     }
     model.bases = inherit::merge(&mut model.items, &mut sites, &mut functions, inherited);
     let mut found = references::Found::default();
     for &(file, id, node) in &sources {
         let semantic = db.semantic(file);
-        let resolver = Resolver::new(&semantic, &sites, (&values, &outside));
+        let resolver = Resolver::new(&semantic, &sites, &values, &outside);
         let package = model.files[id.index()].path.ends_with("__init__.py");
         let module = references::Module { id, node, package, items: &model.items };
         references::read(&mut found, module, &resolver, &db.parsed(file).syntax().body);

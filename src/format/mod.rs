@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use crate::TOOL;
 use crate::allow::Sifted;
 use crate::levels::{Level, Levels};
-use crate::lint::{Diagnostic, counted};
+use crate::lint::Diagnostic;
+use crate::words::{agreeing, counted};
 
 /// What the allow file and the baseline passed.
 pub(crate) struct Passed {
@@ -104,7 +105,7 @@ fn fixed(passed: &Passed, paint: &Paint) -> String {
     for (list, level, what, update) in lists {
         let Some(list) = list.as_ref().filter(|list| !list.fixed.is_empty()) else { continue };
         let (count, path) = (list.fixed.len(), &list.path);
-        let (noun, are) = if count == 1 { ("entry", "is") } else { ("entries", "are") };
+        let (noun, are) = (agreeing(count, "entry", "entries"), agreeing(count, "is", "are"));
         let update =
             update.map_or(String::new(), |flag| format!(", or run `{TOOL} {flag} {path}`"));
         let _ = writeln!(

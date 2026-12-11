@@ -793,7 +793,7 @@ fn a_class_that_sets_up_more_attributes_than_a_reader_can_follow_is_a_wide_class
     for group in [
         "`cache`, `cache_hits`, `cache_misses` go together: `forget`, `lookup` use them and no other attribute",
         "`log`, `errors` go together: `note` uses them and no other attribute",
-        "`name`, `host`, `port`, `retries`, `timeout` and 3 more copy parameters of `__init__`",
+        "`name`, `host`, `port`, `retries`, `timeout`, +3 more copy parameters of `__init__`",
     ] {
         assert!(result.stdout.contains(group), "{group}");
     }
@@ -817,7 +817,7 @@ fn the_project_file_sets_the_limits_that_the_lints_count_against() {
     let seven = limits("held-in-mind = 7\nwide-class = { attributes = 21 }");
     assert_eq!(seven.code, Some(1));
     assert!(seven.stdout.contains(
-        "`name`, `host`, `port`, `retries`, `timeout`, `verbose`, `region` and 1 more copy parameters"
+        "`name`, `host`, `port`, `retries`, `timeout`, `verbose`, `region`, +1 more copy parameters"
     ));
     for (set, why) in [
         ("held-in-mind = 12", "`tool.deslopy.limits.held-in-mind`: a whole number from 3 to 9"),

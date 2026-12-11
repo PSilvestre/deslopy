@@ -9,6 +9,7 @@ mod levels;
 mod limits;
 mod lint;
 mod model;
+mod words;
 
 use std::cmp::Reverse;
 use std::fmt;
@@ -28,6 +29,11 @@ impl Error {
     pub fn new(message: impl Into<String>) -> Error {
         Error(message.into())
     }
+}
+
+/// What `[tool.deslopy]` in `project`, a parsed `pyproject.toml`, sets for `key`.
+pub(crate) fn setting<'a>(project: &'a toml::Table, key: &str) -> Option<&'a toml::Value> {
+    project.get("tool")?.get("deslopy")?.get(key)
 }
 
 impl fmt::Display for Error {

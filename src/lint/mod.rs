@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use crate::graph::{Graph, ThingId};
 use crate::limits::Limit;
 use crate::model::{File, FileId, ItemId, Model, NodeId, Reference};
+use crate::words::{counted, listed};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Lint {
@@ -329,20 +330,6 @@ fn files_where(model: &Model, holds: impl Fn(&File) -> bool) -> BTreeSet<FileId>
 fn full_name(model: &Model, graph: &Graph, thing: ThingId) -> String {
     let thing = &graph.things[thing.index()];
     format!("{}.{}", model.tree.display(thing.home), model.items[thing.item.index()].name)
-}
-
-/// `a, b, c, +2 more`: at most [`Limit::HeldInMind`] of `names`.
-fn listed(names: &[String]) -> String {
-    let shown = names.iter().take(Limit::HeldInMind.get()).cloned().collect::<Vec<_>>().join(", ");
-    match names.len().checked_sub(Limit::HeldInMind.get()) {
-        Some(more) if more > 0 => format!("{shown}, +{more} more"),
-        _ => shown,
-    }
-}
-
-/// `1 module`, `2 modules`.
-pub(crate) fn counted(count: usize, noun: &str) -> String {
-    if count == 1 { format!("1 {noun}") } else { format!("{count} {noun}s") }
 }
 
 /// The first line of `module`'s file, if it has one: a namespace package has none.
