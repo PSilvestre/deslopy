@@ -83,7 +83,9 @@ fn short_description(lint: Lint) -> &'static str {
         Lint::RepeatedSwitch => "Several functions switch on the same kinds",
         Lint::CopiedOverride => "Sibling classes repeat the same statements in an override",
         Lint::ParallelHierarchy => "The subclasses of two classes come in pairs",
-        Lint::WallOfText => "The README holds text that a reader cannot scan",
+        Lint::WallOfText => {
+            "Text in the README, a comment or a docstring that a reader cannot scan"
+        }
     }
 }
 

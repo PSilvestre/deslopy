@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 use ruff_python_ast::{Expr, Stmt, StmtClassDef};
 use ty_python_semantic::types::Type;
 
-use super::definitions::{dunder, last_name};
+use super::definitions::{base_class, decorated, dunder, last_name};
 use super::inherit::{bare, below, reached};
 use super::resolve::Resolver;
 use crate::model::{FileId, Finding, ItemId, Model, NodeId, Smell};
@@ -54,9 +54,8 @@ impl Class {
     ) -> Class {
         let named = |expr: &Expr, name: &str| last_name(expr) == Some(name);
         let abstract_method = |stmt: &Stmt| {
-            stmt.as_function_def_stmt().is_some_and(|function| {
-                function.decorator_list.iter().any(|d| named(&d.expression, "abstractmethod"))
-            })
+            stmt.as_function_def_stmt()
+                .is_some_and(|function| decorated(&function.decorator_list, "abstractmethod"))
         };
         let interface = class.bases().iter().any(|base| named(base, "ABC"))
             || class.keywords().iter().any(|keyword| {
@@ -65,7 +64,7 @@ impl Class {
             })
             || class.body.iter().any(abstract_method);
         let foreign = class.bases().iter().any(|base| {
-            let base = base.as_subscript_expr().map_or(base, |generic| &generic.value);
+            let base = base_class(base);
             resolver.items(base).is_empty()
                 && !last_name(base).is_some_and(|name| EMPTY.contains(&name))
         });

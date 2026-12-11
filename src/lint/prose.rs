@@ -55,9 +55,6 @@ fn in_code(model: &Model, owned: &[&Paragraph]) -> Diagnostic {
     notes.push(
         "say what the code means or why it is so, in a few sentences; make parallel points a list, and move the background to docs/".to_owned(),
     );
-    let lines = std::fs::read_to_string(model.root.join(&file.path)).unwrap_or_default();
-    let (start, end) = first.lines;
-    let quoted = lines.lines().skip(start as usize - 1).take((end - start + 1).min(6) as usize);
     Diagnostic {
         lint: Lint::WallOfText,
         key: format!("{}:comment", first.owner),
@@ -65,9 +62,9 @@ fn in_code(model: &Model, owned: &[&Paragraph]) -> Diagnostic {
             "a paragraph of {words} words in {sentences} sentences in `{}`: readers skip a wall of text",
             first.owner
         ),
-        location: Some(location(start)),
+        location: Some(location(first.lines.0)),
         notes,
-        picture: Picture::Quote(quoted.map(|line| line.trim().to_owned()).collect()),
+        picture: Picture::Quote(first.quote.lines().map(|line| line.trim().to_owned()).collect()),
         size: owned.len(),
         files: BTreeSet::from([first.file]),
         weight: 0,

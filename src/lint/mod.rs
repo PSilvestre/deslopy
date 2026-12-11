@@ -1,7 +1,8 @@
 //! The lints. `module-cycle` reads which modules use which, by where code is
 //! written; `tangle`, `field-leak`, `navigation` and `shallow-module` read the
 //! graph of which things know which, wherever they are written; `wide-directory`
-//! and `long-file` read how the files are laid out; `wall-of-text` reads the README.
+//! and `long-file` read how the files are laid out; `wall-of-text` reads the README,
+//! and the comments and docstrings that the front end finds.
 //! The other lints report what the front end finds in the code itself.
 
 mod cycles;

@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use ruff_python_ast::{Expr, Stmt};
 use ruff_text_size::Ranged;
 
-use super::definitions::{Defined, last_name, statements};
+use super::definitions::{Defined, base_class, last_name, statements};
 use super::resolve::{Resolver, Sites};
 use crate::model::{Item, ItemId, ItemKind, Model, NodeId};
 
@@ -37,7 +37,7 @@ pub(super) fn read(
         let bases = class
             .bases()
             .iter()
-            .map(|base| base.as_subscript_expr().map_or(base, |generic| &generic.value))
+            .map(base_class)
             .flat_map(|base| resolver.items(base))
             .filter(|base| items[base.index()].kind == ItemKind::Type)
             .collect();
