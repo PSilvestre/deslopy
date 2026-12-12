@@ -307,3 +307,80 @@ fn verification_stops_on_an_incomplete_project() {
     assert_eq!(output.stdout, "");
     assert!(output.stderr.contains("Incomplete scan"));
 }
+
+#[test]
+fn deletion_plan_includes_helpers_and_tests_can_reject_the_group() {
+    let root = project("paths", None, "delete-plan");
+    let plan = run(&root, &["fix", "--deletion-plan"]);
+    assert_eq!(plan.code, Some(0), "{}", plan.stderr);
+    let report: serde_json::Value = serde_json::from_str(&plan.stdout).unwrap();
+    assert_eq!(report["groups"]["service._unused"].as_array().unwrap().len(), 4);
+
+    let rejected = run(&root, &["fix", "--delete", "--verify", "python3 test_demo.py"]);
+    assert_eq!(rejected.code, Some(1), "{}", rejected.stderr);
+    assert_eq!(rejected.stdout, "");
+    assert!(rejected.stderr.contains("after editing"));
+}
+
+#[test]
+fn verified_deletions_keep_cross_file_groups_intact() {
+    let root = project("paths", None, "delete-imports");
+    fs::write(root.join("test_demo.py"), "from service import run\nassert run(1) == (4, 2)\n")
+        .unwrap();
+    let output =
+        run(&root, &["fix", "--delete", "service._unused", "--verify", "python3 test_demo.py"]);
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    assert!(output.stderr.contains("Verified deletion service._unused"));
+    for name in ["_unused", "_left", "_right", "_leaf"] {
+        assert!(output.stdout.contains(&format!("-def {name}(")), "{}", output.stdout);
+    }
+    assert!(output.stdout.contains("+from middle import _adapt, _shared"));
+    assert!(!output.stdout.contains("-def _shared"));
+    assert!(fs::read_to_string(root.join("middle.py")).unwrap().contains("def _leaf"));
+}
+
+#[test]
+fn deletion_retries_independent_groups_in_one_file_and_deletes_whole_files() {
+    let root = project("clean", None, "delete-groups");
+    let source = "class Live:\n    def _old(self): return 1\n\nclass _Gone:\n    pass\n\ndef _keep(): return list([1])\n";
+    fs::write(root.join("service.py"), source).unwrap();
+    fs::write(root.join("_retired.py"), "def run(): return 2").unwrap();
+    fs::write(root.join("test_api.py"), "from service import Live, _keep\nassert _keep() == [1]\n")
+        .unwrap();
+    let output = run(&root, &["fix", "--delete", "--verify", "python3 test_api.py"]);
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    assert!(output.stderr.contains("Rejected service._keep"), "{}", output.stderr);
+    assert_eq!(fs::read_to_string(root.join("service.py")).unwrap(), source);
+    assert!(root.join("_retired.py").exists());
+    super::git(&root, &["init", "-q"]);
+    fs::write(root.join("verified.patch"), output.stdout).unwrap();
+    super::git(&root, &["apply", "verified.patch"]);
+    assert!(!root.join("_retired.py").exists());
+    let edited = fs::read_to_string(root.join("service.py")).unwrap();
+    assert!(edited.contains("class Live:\n    pass"), "{edited}");
+    assert!(edited.contains("def _keep(): return list([1])"));
+    assert!(!edited.contains("_Gone"));
+}
+
+#[test]
+fn deletion_requires_a_candidate_and_an_unchanged_result() {
+    let root = project("clean", None, "delete-guard");
+    fs::write(root.join("_old.py"), "def run(): return 1\n").unwrap();
+    fs::write(
+        root.join("test_guard.py"),
+        "import sys\nfrom pathlib import Path\nPath(sys.argv[1]).touch()\n",
+    )
+    .unwrap();
+    for args in [
+        &["fix", "--delete", "unknown", "--verify", "python3 test_guard.py _old.py"][..],
+        &["fix", "--delete", "--verify", "python3 test_guard.py _old.py"],
+        &["fix", "--delete", "--verify", "python3 -c 'raise SystemExit(1)'"],
+    ] {
+        let output = run(&root, args);
+        assert_eq!(output.code, Some(1), "{}", output.stderr);
+        assert_eq!(output.stdout, "");
+    }
+    let output = run(&root, &["fix", "--verify", "python3 test_guard.py _old.py"]);
+    assert_eq!(output.code, Some(0));
+    assert_eq!(output.stdout, "");
+}

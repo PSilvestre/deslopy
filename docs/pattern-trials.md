@@ -417,3 +417,8 @@ Scour passed 264 tests before and after. The patch removed two list constructors
 Hyperlink passed 119 deterministic tests before and after. Its patch removed one tuple constructor and saved two lines.
 I excluded the Hypothesis module after its earlier failure on the original source.
 Both patches passed `git apply --check`. The CLI tests also cover a failed baseline and a partially successful batch.
+
+I tested the deletion command on the same two-line application method.
+The command ran 14 selected Torch integration tests on the original copy and again on the edited copy.
+Both runs passed. The patch removed the method and one blank line. It passed `git apply --check`.
+An end-to-end test imports a candidate from a test module. Its verification fails and the command emits no patch.

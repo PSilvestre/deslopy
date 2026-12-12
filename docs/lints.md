@@ -513,6 +513,22 @@ The check uses names in imports, strings and project entry points to protect pos
 A note identifies names that also occur in tests. Unrelated code can use the same name.
 Check dynamic imports, plugin registration, import side effects and external users before you delete code.
 
+### Verify a deletion
+
+`deslopy fix --deletion-plan` lists each key with its source files, modules and line numbers.
+`deslopy fix --delete --verify "python3 -m pytest -q"` tries all groups together.
+To test one group, put its key after `--delete`. Both commands enable this check for one scan.
+
+The command removes each group as a unit in a fresh copy. It can remove a whole file.
+It inserts `pass` if the last method leaves a class empty.
+It can remove names from simple, single-line imports in files that lose definitions.
+It skips groups that require changes to complex imports in those files.
+Check imports in other files, test coverage and external callers before applying the patch.
+Make sure the tests import the temporary copy. An editable installation can still point at the original checkout.
+
+If the batch fails, the command retries groups in key order. It keeps each group that passes with earlier changes.
+The order can affect which groups pass. The command emits no patch if the original fails or all groups fail.
+
 ## forwarding-chain
 
 This experimental check defaults to off. It needs a complete scan and considers only private module functions.

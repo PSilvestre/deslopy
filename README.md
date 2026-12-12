@@ -72,12 +72,22 @@ forwarding-chain = "warn"
 
 Run `deslopy --full` to see the groups, callers and estimated lines. Review each group before changing any code.
 
-The experimental `fix` command can produce a patch for [redundant conversions](docs/lints.md#redundant-conversion).
-It leaves the checkout unchanged. It never deletes definitions or rewrites call chains.
+The experimental `fix` command tests changes in temporary copies and prints a patch.
+It leaves the checkout unchanged. By default, it tries [redundant conversions](docs/lints.md#redundant-conversion).
 
 ```sh
 deslopy fix --verify "python3 -m pytest -q" --verify "ty check" > changes.patch
 git apply --check changes.patch
+```
+
+Use `--deletion-plan` to list [deletion groups](docs/lints.md#deletion-candidate) as JSON.
+Use `--delete` to test all groups or supply one key from the plan.
+Both options run the experimental check even when the project has it off.
+
+```sh
+deslopy fix --deletion-plan
+deslopy fix --delete service._unused --verify "python3 -m pytest -q" > remove.patch
+git apply --check remove.patch
 ```
 
 Use trusted commands and a trusted project. The checks run with your permissions in temporary copies.
@@ -85,7 +95,8 @@ Install the dependencies first. The command needs Python 3.10 or later on your p
 Each `--verify` runs one command without a shell. `--python` selects the environment for import analysis.
 The copies omit symlinks, Git metadata, local virtual environments and common caches.
 If the original fails a check, the command emits no patch.
-If the batch fails, it retries one file at a time and rechecks the accumulated changes.
+If a batch fails, it retries each deletion group or conversion file with all changes that passed so far.
+The command sends test output and rejected keys to standard error. Only the patch goes to standard output.
 Review the diff and check test coverage. A passing test suite can miss a behavior change.
 
 ## Adoption
