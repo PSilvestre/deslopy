@@ -821,3 +821,96 @@ published.close()
     fs::write(root.join("test_api.py"), "from pkg.api import Buffer\nBuffer().reset()\n").unwrap();
     assert_eq!(chosen_findings(&root, &PUBLIC_METHOD), [] as [serde_json::Value; 0]);
 }
+
+const TEST_METHOD: [&str; 1] = ["test-only-method"];
+
+#[test]
+fn test_only_methods_require_resolved_calls_on_the_right_class() {
+    let root = project("clean", None, "test-only-method");
+    let pkg = root.join("_internal");
+    fs::create_dir(&pkg).unwrap();
+    fs::write(pkg.join("__init__.py"), "from .buffer import Buffer\n__all__ = ['Buffer']\n")
+        .unwrap();
+    fs::write(
+        pkg.join("buffer.py"),
+        "from typing import Union
+
+class Buffer:
+    def read(self): return 1
+    def render(self, prefix=' ' * 2): return prefix
+    def registered(self, obj=object()): return obj
+    def _private(self): return 3
+    @staticmethod
+    def static(): return 4
+
+def consume(value: Union[str, Buffer]):
+    return value.read() if isinstance(value, Buffer) else value
+",
+    )
+    .unwrap();
+    fs::write(
+        root.join("other.py"),
+        "class Other:\n    def render(self): return 2\nOther().render()\n",
+    )
+    .unwrap();
+    let test = root.join("test_buffer.py");
+    let code = "from _internal import Buffer as B\nfrom other import Other\nB().read()\n";
+    fs::write(
+        &test,
+        format!(
+            "{code}b = B()\nb.render()\nB().render()\nb.registered()\nb._private()\nb.static()\n"
+        ),
+    )
+    .unwrap();
+    assert_eq!(chosen_findings(&root, &TEST_METHOD), [] as [serde_json::Value; 0]);
+    choose_rules(&root, &["unused-public-method", "test-only-function"]);
+    assert_eq!(chosen_findings(&root, &TEST_METHOD), [] as [serde_json::Value; 0]);
+    let rules = ["test-only-method", "unused-public-method", "test-only-function"];
+    choose_rules(&root, &rules);
+    let hits = chosen_findings(&root, &rules);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["lint"], TEST_METHOD[0]);
+    assert_eq!(hits[0]["level"], "warning");
+    assert_eq!(hits[0]["key"], "_internal.buffer.Buffer.render");
+    let notes = hits[0]["notes"].to_string();
+    assert!(notes.contains("test_buffer.py:5") && notes.contains("test_buffer.py:6"), "{notes}");
+
+    fs::write(&test, format!("{code}callback = B().render\ndef test_local(obj): obj.render()\n"))
+        .unwrap();
+    assert_eq!(chosen_findings(&root, &rules), [] as [serde_json::Value; 0]);
+}
+
+#[test]
+fn test_only_methods_protect_production_references_and_public_contracts() {
+    let root = project("clean", None, "test-method-contracts");
+    let pkg = root.join("pkg");
+    fs::create_dir(&pkg).unwrap();
+    fs::write(pkg.join("__init__.py"), "").unwrap();
+    fs::write(pkg.join("api.py"), "class Store:\n    def load(self): return 1\n").unwrap();
+    fs::write(root.join("test_api.py"), "from pkg.api import Store\nStore().load()\n").unwrap();
+    fs::write(root.join("pyproject.toml"), "[tool.deslopy.lints]\ntest-only-method='error'\n")
+        .unwrap();
+    let hits = chosen_findings(&root, &TEST_METHOD);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["level"], "error");
+    for extra in [
+        "Store().load()",
+        "callback = Store().load",
+        "registry = [Store]",
+        "def dispatch(obj): obj.load()",
+        "def dispatch(name): getattr(Store(), name)()",
+        "def dispatch(s: Store, name): getattr(s.__class__, name)",
+        "def dispatch(s: Store, name): getattr(type(s), name)",
+        "getattr(Store(), 'load')()",
+        "class Child(Store): pass",
+        "from typing import Protocol\nclass Reader(Protocol):\n    def load(self) -> int: ...",
+        "__all__ = ['Store']",
+        "if :",
+    ] {
+        fs::write(root.join("client.py"), format!("from pkg.api import Store\n{extra}\n")).unwrap();
+        assert_eq!(chosen_findings(&root, &TEST_METHOD), [] as [serde_json::Value; 0], "{extra}");
+    }
+    fs::write(root.join("client.py"), "").unwrap();
+    fs::write(pkg.join("__init__.py"), "from .api import Store\n").unwrap();
+    assert_eq!(chosen_findings(&root, &TEST_METHOD), [] as [serde_json::Value; 0]);
+}

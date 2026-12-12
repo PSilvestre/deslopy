@@ -6,7 +6,8 @@ mod collapse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ruff_python_ast::{
-    Expr, ExprCall, Stmt, StmtClassDef, StmtFunctionDef, helpers::any_over_body,
+    Expr, ExprCall, Stmt, StmtClassDef, StmtFunctionDef,
+    helpers::{any_over_body, contains_effect},
 };
 use ruff_text_size::{Ranged, TextRange};
 
@@ -128,7 +129,8 @@ impl Paths {
         let application = checks.contains(&Smell::UnreachableSubsystem);
         let tests = checks.contains(&Smell::TestOnlyFunction);
         let collapse = checks.contains(&Smell::CollapsibleAbstraction);
-        let methods = checks.contains(&Smell::UnusedPublicMethod);
+        let methods =
+            checks.contains(&Smell::UnusedPublicMethod) || checks.contains(&Smell::TestOnlyMethod);
         let classes =
             methods || application || collapse || checks.contains(&Smell::DeletionCandidate);
         if classes || tests {
@@ -137,15 +139,22 @@ impl Paths {
         let function = |stmt: &Stmt, method: bool| {
             let f = stmt.as_function_def_stmt()?;
             let public = if method { methods } else { application || tests };
-            if (!public && !private(&f.name))
-                || !plain_function(f)
-                || super::super::definitions::dunder(&f.name)
-            {
+            if (!public && !private(&f.name)) || super::super::definitions::dunder(&f.name) {
                 return None;
             }
             if method
                 && (f.name.starts_with("__") || f.name.ends_with('_') || !reductions::eligible(f))
             {
+                return None;
+            }
+            if method && !private(&f.name) {
+                if f.parameters
+                    .iter_non_variadic_params()
+                    .any(|p| p.default.as_deref().is_some_and(|e| contains_effect(e, |_| false)))
+                {
+                    return None;
+                }
+            } else if !plain_function(f) {
                 return None;
             }
             let id = resolver.defined(f.name.start())?;
@@ -272,25 +281,71 @@ impl Seen {
         self.paths.collect(body, resolver, origin, definitions, package, &self.checks);
     }
 
+    pub(super) fn checks_public_methods(&self) -> bool {
+        self.checks.contains(&Smell::UnusedPublicMethod)
+            || self.checks.contains(&Smell::TestOnlyMethod)
+    }
+
+    fn method_exposed(
+        &self,
+        model: &Model,
+        id: ItemId,
+        class: ItemId,
+        below: &Bases,
+        check: Smell,
+    ) -> bool {
+        let item = &model.items[id.index()];
+        let name = bare(&item.name);
+        let owner = &model.items[class.index()].name;
+        let module = model.tree.display(item.owner);
+        let app = &self.paths.application;
+        // A bare class name in a string annotation gives no evidence of a method call.
+        let exposed = if check == Smell::TestOnlyMethod {
+            self.class_values.contains(&class) || app.target(&module, owner)
+        } else {
+            app.exposed(&module, owner)
+        };
+        exposed
+            || below.contains_key(&class)
+            || self.unresolved_attributes.contains(name)
+            || app.exposed(&module, name)
+            || app.exposed(&module, &item.name)
+    }
+
     /// Select candidates before reading tests. Only production uses can rule out a test helper.
-    pub(in crate::model::from_python) fn test_targets(&mut self, model: &Model) {
-        if !model.complete || !self.checks.contains(&Smell::TestOnlyFunction) {
+    pub(in crate::model::from_python) fn test_targets(&mut self, model: &Model, below: &Bases) {
+        let functions = self.checks.contains(&Smell::TestOnlyFunction);
+        let methods = self.checks.contains(&Smell::TestOnlyMethod);
+        if !model.complete || !(functions || methods) {
             return;
         }
-        let paths = &mut self.paths;
-        let mut used = std::mem::take(&mut paths.imported);
+        let mut used = std::mem::take(&mut self.paths.imported);
         used.extend(model.references.iter().map(|r| r.item));
-        for (&id, def) in &paths.definitions {
+        for (&id, def) in &self.paths.definitions {
             let item = &model.items[id.index()];
-            if item.kind == ItemKind::Function
-                && item.parent.is_none()
-                && !item.name.starts_with('_')
-                && !used.contains(&id)
-                && !model.files[def.at.0.index()].path.ends_with("__init__.py")
-                && !paths.application.exposed(&model.tree.display(item.owner), &item.name)
+            let name = bare(&item.name);
+            if item.kind != ItemKind::Function
+                || name.starts_with('_')
+                || used.contains(&id)
+                || model.files[def.at.0.index()].path.ends_with("__init__.py")
             {
-                paths.test_names.insert(item.name.clone());
-                paths.test_calls.insert(id, BTreeSet::new());
+                continue;
+            }
+            let candidate = match item.parent {
+                Some(class) => {
+                    methods
+                        && item.takes_self
+                        && !self.method_exposed(model, id, class, below, Smell::TestOnlyMethod)
+                }
+                None => {
+                    functions
+                        && !self.exported(model, id)
+                        && !self.paths.application.exposed(&model.tree.display(item.owner), name)
+                }
+            };
+            if candidate {
+                self.paths.test_names.insert(name.to_owned());
+                self.paths.test_calls.insert(id, BTreeSet::new());
             }
         }
     }
@@ -351,16 +406,20 @@ impl Seen {
         });
     }
 
-    fn test_only_functions(&self, model: &Model, fixed: &HashSet<ItemId>) -> Vec<Finding> {
+    fn test_only_callers(&self, model: &Model, fixed: &HashSet<ItemId>) -> Vec<Finding> {
         let mut hits = Vec::new();
         for (&id, sites) in &self.paths.test_calls {
-            if sites.is_empty() || self.protected(model, id, fixed) {
+            if sites.is_empty() || self.indirect(model, id, fixed) {
                 continue;
             }
             let def = &self.paths.definitions[&id];
             let key = model.qualified(id);
             hits.push(Finding {
-                smell: Smell::TestOnlyFunction,
+                smell: if model.items[id.index()].parent.is_some() {
+                    Smell::TestOnlyMethod
+                } else {
+                    Smell::TestOnlyFunction
+                },
                 message: format!("deslopy found calls to `{key}` only in tests"),
                 key,
                 module: model.items[id.index()].owner,
@@ -407,19 +466,10 @@ impl Seen {
             if !item.takes_self
                 || name.starts_with('_')
                 || used.contains(&id)
-                || below.contains_key(&class)
                 || self.tested.contains(name)
-                || self.unresolved_attributes.contains(name)
+                || self.method_exposed(model, id, class, below, Smell::UnusedPublicMethod)
                 || self.protected(model, id, fixed)
                 || model.files[def.at.0.index()].path.ends_with("__init__.py")
-            {
-                continue;
-            }
-            let module = model.tree.display(item.owner);
-            let owner = &model.items[class.index()].name;
-            if [owner.as_str(), name, &item.name]
-                .iter()
-                .any(|n| self.paths.application.exposed(&module, n))
             {
                 continue;
             }
@@ -450,7 +500,7 @@ impl Seen {
     pub(super) fn literal_path(&mut self, name: &str) {
         if self.checks.contains(&Smell::UnreachableSubsystem)
             || self.checks.contains(&Smell::TestOnlyFunction)
-            || self.checks.contains(&Smell::UnusedPublicMethod)
+            || self.checks_public_methods()
         {
             self.paths.application.literal(name);
         }
@@ -460,17 +510,21 @@ impl Seen {
         self.checks.contains(&Smell::DeletionCandidate)
             || self.checks.contains(&Smell::ForwardingChain)
             || self.checks.contains(&Smell::TestOnlyFunction)
-            || self.checks.contains(&Smell::UnusedPublicMethod)
+            || self.checks_public_methods()
             || self.checks.contains(&Smell::UnreachableSubsystem)
             || self.checks.contains(&Smell::CollapsibleAbstraction)
     }
 
     fn protected(&self, model: &Model, id: ItemId, fixed: &HashSet<ItemId>) -> bool {
+        self.exported(model, id)
+            || model.items[id.index()].parent.is_some_and(|p| self.escaped.contains(&p))
+            || self.indirect(model, id, fixed)
+    }
+
+    fn indirect(&self, model: &Model, id: ItemId, fixed: &HashSet<ItemId>) -> bool {
         let item = &model.items[id.index()];
         let name = bare(&item.name);
         self.paths.uncertain_classes.contains(&item.parent.unwrap_or(id))
-            || item.parent.is_some_and(|p| self.escaped.contains(&p))
-            || self.exported(model, id)
             || self.public_api(model, id)
             || self.escaped.contains(&id)
             || fixed.contains(&id)
@@ -497,7 +551,7 @@ impl Seen {
         if self.checks.contains(&Smell::UnreachableSubsystem) {
             hits = self.paths.subsystems(model, candidates.clone().collect(), &self.tested);
         }
-        hits.extend(self.test_only_functions(model, fixed));
+        hits.extend(self.test_only_callers(model, fixed));
         if self.checks.contains(&Smell::UnusedPublicMethod) {
             hits.extend(self.unused_public_methods(model, fixed, below));
         }

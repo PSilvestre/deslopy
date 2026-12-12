@@ -56,8 +56,8 @@ impl Found<'_> {
 pub(super) struct Module<'m> {
     pub(super) id: FileId,
     pub(super) node: NodeId,
-    /// It is a package's `__init__`: what it imports is the package's interface.
-    pub(super) package: bool,
+    /// The package name for an initializer.
+    pub(super) package: Option<&'m str>,
     pub(super) items: &'m [Item],
 }
 
@@ -107,9 +107,9 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'a, '_, '_> {
             self.found.switches.matched(switch, self.function(), place, self.resolver);
         }
         let holder = match stmt {
-            Stmt::ImportFrom(import) if self.module.package || self.holder.is_none() => {
+            Stmt::ImportFrom(import) if self.module.package.is_some() || self.holder.is_none() => {
                 let package = self.module.package;
-                self.found.seen.export(self.resolver.imported(import, package), package);
+                self.found.seen.export(self.resolver.imported(import, package.is_some()), package);
                 return;
             }
             Stmt::Import(_) | Stmt::ImportFrom(_) => return,
@@ -212,7 +212,7 @@ impl<'a> Walk<'a, '_, '_> {
     fn definition(&mut self, name: &ruff_python_ast::Identifier) -> Option<ItemId> {
         let item = self.resolver.defined(name.start())?;
         if self.holder.is_none() && self.resolver.public(name) {
-            self.found.seen.export([item], false);
+            self.found.seen.export([item], None);
         }
         Some(item)
     }

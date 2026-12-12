@@ -68,6 +68,7 @@ Enable the [experimental project checks](docs/lints.md#unreachable-subsystem) in
 [tool.deslopy.lints]
 unreachable-subsystem = "warn"
 test-only-function = "warn"
+test-only-method = "warn"
 unused-public-method = "warn"
 collapsible-abstraction = "warn"
 deletion-candidate = "warn"
@@ -77,7 +78,7 @@ forwarding-chain = "warn"
 Run `deslopy --full` to review the groups and callers. Set a rule to `"error"` to fail the check.
 Use `unreachable-subsystem` only in applications where you know the entry points.
 Check external callers before changing public APIs.
-This applies to `unreachable-subsystem`, [`test-only-function`](docs/lints.md#test-only-function) and [`unused-public-method`](docs/lints.md#unused-public-method).
+See [`test-only-function`](docs/lints.md#test-only-function), [`test-only-method`](docs/lints.md#test-only-method) and [`unused-public-method`](docs/lints.md#unused-public-method) for examples.
 
 The experimental `fix` command tests changes in temporary copies and prints a patch.
 It leaves the checkout unchanged. By default, it tries [redundant conversions](docs/lints.md#redundant-conversion).
@@ -221,6 +222,7 @@ Coding agents, in `AGENTS.md`:
 | `redundant-conversion` | A list or tuple constructor repeats a conversion. | warn |
 | `unreachable-subsystem` | No known application entry point reaches a group of related definitions. | off |
 | `test-only-function` | Only tests call a public function in this project. | off |
+| `test-only-method` | Only tests call a public instance method in this project. | off |
 | `unused-public-method` | A public method has no known use on a class with active clients. | off |
 | `collapsible-abstraction` | One client can bypass a forwarding class or a factory and its private interface. | off |
 | `deletion-candidate` | A private function, method, class or module has no known production use. | off |

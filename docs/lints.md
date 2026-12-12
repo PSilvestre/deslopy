@@ -539,6 +539,37 @@ A literal name or a call on an unknown receiver can also hide a finding.
 
 Check for external users and dynamic calls. If the function only helps tests, consider moving it into the test suite.
 
+## test-only-method
+
+This experimental check defaults to off. It needs a complete scan.
+It reports a public instance method when ty resolves a test call and finds no production reference.
+The report links the method to its test calls. A production reference to the bound method also counts as a use.
+
+```python
+# buffer.py
+class Buffer:
+    def __init__(self, data):
+        self.data = data
+
+    def snapshot(self):
+        return tuple(self.data)
+
+# tests/test_buffer.py
+from buffer import Buffer
+
+def test_contents():
+    assert Buffer([1, 2]).snapshot() == (1, 2)
+```
+
+The check reports `Buffer.snapshot`. Check external callers before moving test logic out of the class.
+
+The check skips decorated methods, inherited contracts, subclasses and classes with known subclasses.
+It protects classes exported through public packages or an explicit module `__all__`.
+A package path with an underscore-prefixed component is private. Its imports alone do not establish a public API.
+
+Passing a class to a registry can hide callers. Using it in a type annotation or `isinstance` check cannot.
+The check also protects method names in unresolved attribute references and computed lookups on known classes.
+
 ## unused-public-method
 
 This experimental check defaults to off. It needs a complete scan.

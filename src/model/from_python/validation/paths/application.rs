@@ -61,11 +61,14 @@ impl Application {
     }
 
     pub(super) fn exposed(&self, module: &str, name: &str) -> bool {
+        self.literals.contains(name) || self.target(module, name)
+    }
+
+    pub(super) fn target(&self, module: &str, name: &str) -> bool {
         let key = format!("{module}.{name}");
         self.entries.contains(&key)
             || self.plugins.contains(module)
             || self.literals.contains(module)
-            || self.literals.contains(name)
             || self.literals.contains(&key)
     }
 

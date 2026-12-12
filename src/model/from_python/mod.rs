@@ -103,7 +103,6 @@ pub(crate) fn build(
         let semantic = db.semantic(file);
         let resolver = Resolver::new(&semantic, &sites, &values, &outside);
         let package = model.files[id.index()].path.ends_with("__init__.py");
-        let module = references::Module { id, node, package, items: &model.items };
         let parsed = db.parsed(file);
         let body = &parsed.syntax().body;
         let origin = Origin { name: model.tree.display(node), node, file: id };
@@ -112,13 +111,19 @@ pub(crate) fn build(
             .extend(field_checks.iter().flat_map(|check| check(body, &resolver, &origin)));
         found.seen.collect_paths(body, &resolver, &origin, &functions, package);
         found.seen.delegates(body, &resolver, &origin, &model, package);
+        let module = references::Module {
+            id,
+            node,
+            package: package.then_some(origin.name.as_str()),
+            items: &model.items,
+        };
         references::read(&mut found, module, &resolver, body);
     }
     found.mark_setup(&mut model.items);
     model.references = found.references;
     model.wrappers = wrappers::settle(found.candidates, &functions);
     let subclasses = inherit::below(&model.bases);
-    found.seen.test_targets(&model);
+    found.seen.test_targets(&model, &subclasses);
     for &(file, id, node) in &tests {
         let origin = Origin { name: model.tree.display(node), node, file: id };
         let parsed = db.parsed(file);

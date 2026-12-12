@@ -47,12 +47,14 @@ pub(super) struct Seen {
     calls: Vec<Call>,
     /// Functions the code hands around, and classes it hands around: who calls them is unknown.
     escaped: HashSet<ItemId>,
+    /// Classes passed as values, excluding annotations and built-in type checks.
+    class_values: HashSet<ItemId>,
     /// The names of methods called on what ty does not know.
     unknown: HashSet<String>,
     unresolved_attributes: HashSet<String>,
     /// What packages import in their `__init__`: their interface, which code outside the project calls.
     exported: HashSet<ItemId>,
-    /// Explicit exports of a module through a literal `__all__`.
+    /// Explicit exports through `__all__` or a public package.
     public: HashSet<ItemId>,
     initialized: HashSet<ItemId>,
     dynamic: HashSet<(ItemId, String)>,
@@ -226,6 +228,12 @@ impl Seen {
         let Some(call) = called(expr, parents) else {
             if kind == ItemKind::Function || (kind == ItemKind::Type && handed(expr, parents)) {
                 self.escaped.insert(item);
+                if kind == ItemKind::Type
+                    && self.checks.contains(&Smell::TestOnlyMethod)
+                    && !type_use(expr, parents, resolver)
+                {
+                    self.class_values.insert(item);
+                }
             }
             return;
         };
@@ -288,10 +296,10 @@ impl Seen {
         };
         let Some(name) = last_name(&call.func) else { return };
         let Expr::StringLiteral(key) = key else {
-            if (self.checks.contains(&Smell::DeletionCandidate)
-                || self.checks.contains(&Smell::UnusedPublicMethod))
+            if (self.checks.contains(&Smell::DeletionCandidate) || self.checks_public_methods())
                 && matches!(name, "getattr" | "setattr" | "delattr" | "hasattr")
             {
+                let object = lookup_receiver(object, resolver);
                 if let Some(id) = class(object) {
                     self.paths.uncertain_classes.insert(id);
                 } else {
@@ -399,9 +407,20 @@ impl Seen {
         self.decisions.push(Check { holder, answer, subject, module, at, written, quote });
     }
 
-    pub(super) fn export(&mut self, items: impl IntoIterator<Item = ItemId>, package: bool) {
-        let exports = if package { &mut self.exported } else { &mut self.public };
-        exports.extend(items);
+    pub(super) fn export(
+        &mut self,
+        items: impl IntoIterator<Item = ItemId>,
+        package: Option<&str>,
+    ) {
+        let public = package.is_none_or(|path| !path.split('.').any(|part| part.starts_with('_')));
+        for id in items {
+            if package.is_some() {
+                self.exported.insert(id);
+            }
+            if public {
+                self.public.insert(id);
+            }
+        }
     }
 
     fn tracks_names(&self) -> bool {
@@ -417,7 +436,7 @@ impl Seen {
     ) {
         let Expr::Attribute(attribute) = expr else { return };
         let name = attribute.attr.as_str();
-        if self.checks.contains(&Smell::UnusedPublicMethod) {
+        if self.checks_public_methods() {
             self.unresolved_attributes.insert(name.to_owned());
         }
         if self.checks.contains(&Smell::DeletionCandidate) && name.starts_with('_') {
@@ -1052,6 +1071,44 @@ impl<'a> SourceOrderVisitor<'a> for Uses<'a, '_, '_> {
     fn visit_comprehension(&mut self, comprehension: &'a Comprehension) {
         comprehension.ifs.iter().for_each(|test| self.test(test, false));
         source_order::walk_comprehension(self, comprehension);
+    }
+}
+
+/// A lookup on an instance's class can select any of its methods.
+fn lookup_receiver<'a>(object: &'a Expr, resolver: &Resolver<'_, '_>) -> &'a Expr {
+    match object {
+        Expr::Attribute(attr) if attr.attr.as_str() == "__class__" => &attr.value,
+        Expr::Call(call)
+            if call.arguments.args.len() == 1
+                && resolver.standard(&call.func, "builtins.pyi", "type") =>
+        {
+            &call.arguments.args[0]
+        }
+        _ => object,
+    }
+}
+
+fn type_use(expr: &Expr, parents: &[AnyNodeRef<'_>], resolver: &Resolver<'_, '_>) -> bool {
+    match parents {
+        [.., AnyNodeRef::ExprCall(call), AnyNodeRef::Arguments(args)] => {
+            args.args.get(1).is_some_and(|arg| arg.range() == expr.range())
+                && last_name(&call.func).is_some_and(|name| {
+                    matches!(name, "isinstance" | "issubclass")
+                        && resolver.standard(&call.func, "builtins.pyi", name)
+                })
+        }
+        // In an annotation such as Union[A, B], the tuple contains types.
+        [.., AnyNodeRef::ExprSubscript(_), AnyNodeRef::ExprTuple(_)] => {
+            parents.iter().any(|node| match node {
+                AnyNodeRef::Parameter(_) => true,
+                AnyNodeRef::StmtFunctionDef(f) => {
+                    f.returns.as_deref().is_some_and(|ty| ty.range().contains_range(expr.range()))
+                }
+                AnyNodeRef::StmtAnnAssign(a) => a.annotation.range().contains_range(expr.range()),
+                _ => false,
+            })
+        }
+        _ => false,
     }
 }
 

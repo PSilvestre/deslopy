@@ -519,3 +519,25 @@ In coverage.py, a client builds a method name and looks it up on one of two poss
 The check now protects both types. It also skips classes with several candidates.
 These changes reduced the count to 15 and kept all four historical matches. Default diagnostics stayed the same.
 Keep this check off by default. Libraries can have external clients and some samples omit tests.
+
+### Public methods called by tests
+
+I replayed the two pytest changes with `test-only-method`. Both changes informed the rule design.
+
+```sh
+python3 scripts/replay.py ../pytest --warn test-only-method a7303b52d 4a27d7d97
+```
+
+| Change | Methods flagged in changed files | Removed method | Matched lines |
+| --- | ---: | --- | ---: |
+| `a7303b52d` | 2 | `Source.isparseable` | 14 |
+| `4a27d7d97` | 1 | `Source.putaround` | 12 |
+
+The first scan also flagged `Source.putaround`. The next commit removed it.
+Adding the rule to the original 12 replays left the overlap unchanged at 11 matches among 69 removals.
+
+The 44 project samples produced nine warnings. Application B accounted for seven, including six in one directory tree.
+One warning identified a wrapper that only tests called. Production code called a different method with the same name.
+The rule skipped a dynamic command handler in mypy after deslopy traced lookups through `self.__class__`.
+Default diagnostics stayed the same. Separate scans of Click, Flask and pytest with tests produced no warnings from this rule.
+Keep it off by default. A package can ship test utilities that other projects use.

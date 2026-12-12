@@ -107,6 +107,8 @@ rules! {
         select UnreachableSubsystem, "the other definitions are at", "check external users, dynamic imports and plugin registration before removing this group";
     TestOnlyFunction, "test-only-function", Off, "Only tests call a public function in this project"
         select TestOnlyFunction, "tests call it at", "check external callers before moving a helper into the test suite";
+    TestOnlyMethod, "test-only-method", Off, "Only tests call a public instance method in this project"
+        select TestOnlyMethod, "tests call it at", "check external callers and dynamic dispatch before moving test logic out of the class";
     UnusedPublicMethod, "unused-public-method", Off, "A public method has no known use on a class with active clients"
         select UnusedPublicMethod, "clients use other methods at", "check external callers and dynamic dispatch before removing this method";
     CollapsibleAbstraction, "collapsible-abstraction", Off, "One client can bypass a forwarding class or a factory and its private interface"
