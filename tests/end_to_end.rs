@@ -666,6 +666,7 @@ fn a_parameter_that_lets_in_none_that_no_call_passes_is_over_validation() {
         variant_keys("smells", Some("over_validation")),
         [
             "lone-interface jobs.sink.Sink",
+            "over-validation jobs.boundaries._square: n is None",
             "over-validation jobs.checks.scale: isinstance(size, int)",
             "over-validation jobs.cleanup.use: size is not None",
             "over-validation jobs.public.Service._save(count)",

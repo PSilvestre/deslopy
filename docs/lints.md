@@ -199,6 +199,11 @@ What it misses:
   outside the project can pass None to it.
 - It also skips signature and type checks for public APIs in a literal module `__all__`.
   This includes imported aliases and public methods of exported classes.
+- A parameter check can guard an external input. The rule skips public parameters without a known caller.
+  It also skips a parameter if a call can supply `None` or an unknown value.
+- An annotation alone does not create a field. The rule looks for direct assignments in the class or its constructor.
+  It skips lazy fields, subclass hooks, special attributes and names changed by `setattr` or `delattr`.
+  A `getattr` call with a `None` fallback can also look for an optional extension.
 - It does not read `hasattr` on a `Protocol`, on a class with `__getattr__`, or on a class with a
   base outside the project.
 - An import guard is reported when all that it imports comes from distributions that

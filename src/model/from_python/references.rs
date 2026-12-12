@@ -116,6 +116,7 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'a, '_, '_> {
             Stmt::ClassDef(class) => {
                 let item = self.definition(&class.name);
                 if let Some(item) = item {
+                    self.found.seen.initialized(&class.body, self.resolver);
                     self.found.classes.push(Class::new(class, item, self.module.id, self.resolver));
                     self.found.overrides.class(class, item, self.module.id, self.resolver);
                 }

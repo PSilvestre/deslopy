@@ -44,6 +44,8 @@ pub(super) struct Seen {
     exported: HashSet<ItemId>,
     /// Explicit exports of a module through a literal `__all__`.
     public: HashSet<ItemId>,
+    initialized: HashSet<ItemId>,
+    dynamic: HashSet<(ItemId, String)>,
     probes: Vec<Probe>,
     checks: Vec<Check>,
 }
@@ -72,6 +74,7 @@ struct Kinds {
 
 /// A check of whether a class of the project has an attribute.
 struct Probe {
+    fallback_none: bool,
     class: ItemId,
     attribute: String,
     module: NodeId,
@@ -287,6 +290,22 @@ impl Seen {
 
     /// Notes `call` if it is `hasattr(x, "a")` or `getattr(x, "a", default)`,
     /// and `class` finds the class of the project that `x` is or is of.
+    /// An annotation or a write in a later method does not establish a field on every instance.
+    pub(super) fn initialized(&mut self, body: &[Stmt], resolver: &Resolver<'_, '_>) {
+        for stmt in body {
+            let targets = match stmt {
+                Stmt::FunctionDef(f) if f.name.as_str() == "__init__" => {
+                    self.initialized(&f.body, resolver);
+                    continue;
+                }
+                Stmt::Assign(a) => a.targets.as_slice(),
+                Stmt::AnnAssign(a) if a.value.is_some() => std::slice::from_ref(a.target.as_ref()),
+                _ => continue,
+            };
+            self.initialized.extend(targets.iter().filter_map(|t| resolver.defined(t.start())));
+        }
+    }
+
     pub(super) fn probe(
         &mut self,
         call: &ExprCall,
@@ -294,19 +313,28 @@ impl Seen {
         (file, module): (FileId, NodeId),
         resolver: &Resolver<'_, '_>,
     ) {
-        let arguments = &call.arguments;
-        let asks = match (&*call.func, arguments.args.len()) {
-            (Expr::Name(name), 2) => name.id.as_str() == "hasattr",
-            (Expr::Name(name), 3) => name.id.as_str() == "getattr",
-            _ => false,
+        let [object, Expr::StringLiteral(key), rest @ ..] = &call.arguments.args[..] else {
+            return;
         };
-        if let (true, [x, Expr::StringLiteral(attribute), ..]) = (asks, &arguments.args[..])
-            && arguments.keywords.is_empty()
-            && let Some(class) = class(x)
+        let Some(name) = last_name(&call.func) else { return };
+        if !matches!((name, rest.len()), ("hasattr" | "delattr", 0) | ("getattr" | "setattr", 1)) {
+            return;
+        }
+        let attribute = key.value.to_str();
+        if !call.arguments.keywords.is_empty()
+            || super::definitions::dunder(attribute)
+            || !resolver.standard(&call.func, "builtins.pyi", name)
         {
+            return;
+        }
+        let Some(class) = class(object) else { return };
+        if matches!(name, "setattr" | "delattr") {
+            self.dynamic.insert((class, attribute.to_owned()));
+        } else {
             self.probes.push(Probe {
+                fallback_none: rest.first().is_some_and(Expr::is_none_literal_expr),
                 class,
-                attribute: attribute.value.to_str().to_owned(),
+                attribute: attribute.to_owned(),
                 module,
                 at: (file, resolver.line(call)),
                 quote: resolver.quote(call),
@@ -445,7 +473,6 @@ impl Seen {
         };
         let mut findings = self.parameters(model, &kinds, below);
         findings.extend(self.probes(model, &kinds, below));
-        findings.extend(self.decided(model));
         findings.extend(self.clients.findings(model));
         findings.extend(self.patterns.findings(model));
         findings
@@ -454,16 +481,35 @@ impl Seen {
     /// A finding for each check whose answer the types give, outside the package's interface.
     /// A check for `None` of a parameter that lets it in is honest: a default of `None` under
     /// a type without it is a fault of the type, not of the check.
-    fn decided(&self, model: &Model) -> Vec<Finding> {
-        let honest = |check: &&Check| {
-            let signature = check.holder.and_then(|holder| self.signatures.get(&holder));
-            let named = |parameter: &Parameter| check.subject.as_deref() == Some(&parameter.name);
-            signature.is_some_and(|signature| signature.optional.iter().any(named))
+    fn decided(
+        &self,
+        model: &Model,
+        calls: &HashMap<ItemId, Vec<&Call>>,
+        fixed: &HashSet<ItemId>,
+    ) -> Vec<Finding> {
+        let boundary = |check: &Check| {
+            let Some(id) = check.holder else { return false };
+            if self.exported(model, id) || self.public_api(model, id) {
+                return true;
+            }
+            let Some(name) = check.subject.as_deref() else { return false };
+            let Some(signature) = self.signatures.get(&id) else {
+                return model.items[id.index()].kind == ItemKind::Function;
+            };
+            let Some((_, at)) = signature.names.iter().find(|(p, _)| p == name) else {
+                return false;
+            };
+            if fixed.contains(&id) || signature.optional.iter().any(|p| p.name == name) {
+                return true;
+            }
+            let Some(seen) = calls.get(&id) else {
+                let name = bare(&model.items[id.index()].name);
+                return !name.starts_with('_') || super::definitions::dunder(name);
+            };
+            seen.iter().any(|call| call.argument(name, *at).is_some_and(|arg| arg.none))
         };
-        let exported = |item: ItemId| self.exported(model, item) || self.public_api(model, item);
         let mut by_key: BTreeMap<(String, &str), Vec<&Check>> = BTreeMap::new();
-        let reported = self.checks.iter().filter(|check| !check.holder.is_some_and(exported));
-        for check in reported.filter(|check| !honest(check)) {
+        for check in self.checks.iter().filter(|check| !boundary(check)) {
             let holder = check
                 .holder
                 .map_or_else(|| model.tree.display(check.module), |item| model.qualified(item));
@@ -493,10 +539,17 @@ impl Seen {
 
     /// A finding for each attribute that checks ask a class for, at the first check.
     fn probes(&self, model: &Model, kinds: &Kinds, below: &Bases) -> Vec<Finding> {
-        let members: HashSet<(ItemId, &str)> = (model.items.iter())
-            .filter_map(|item| Some((item.parent?, bare(&item.name))))
+        let members: HashMap<_, _> = model
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| {
+                Some(((item.parent?, bare(&item.name)), (ItemId::new(i), item.kind)))
+            })
             .collect();
-        let has = |class, attribute| members.contains(&(class, attribute));
+        let dynamic: HashSet<_> =
+            self.dynamic.iter().map(|(id, name)| (*id, name.as_str())).collect();
+        let has = |class, attribute| members.contains_key(&(class, attribute));
         let mut asked: BTreeMap<(ItemId, &str), Vec<&Probe>> = BTreeMap::new();
         for probe in &self.probes {
             asked.entry((probe.class, probe.attribute.as_str())).or_default().push(probe);
@@ -508,19 +561,34 @@ impl Seen {
             lineage.push(class);
             let inherits = |attribute| lineage.iter().any(|&class| has(class, attribute));
             let open = |class| kinds.foreign.contains(class) || kinds.protocols.contains(class);
-            if lineage.iter().any(open) || inherits("__getattr__") || inherits("__getattribute__") {
+            let descendants = reached(below, class);
+            let optional = |&id| {
+                let key = (id, attribute);
+                dynamic.contains(&key)
+                    || match members.get(&key) {
+                        Some((field, ItemKind::Field)) => !self.initialized.contains(field),
+                        Some((_, ItemKind::Function)) => !inherits(attribute),
+                        _ => false,
+                    }
+            };
+            if lineage.iter().any(open)
+                || inherits("__getattr__")
+                || inherits("__getattribute__")
+                || lineage.iter().chain(&descendants).any(optional)
+            {
                 continue;
             }
             let answer = if inherits(attribute) {
                 "which it has".to_owned()
             } else {
-                let mut having: Vec<String> = reached(below, class)
+                let mut having: Vec<String> = descendants
                     .into_iter()
                     .filter(|&sub| has(sub, attribute))
                     .map(|class| model.qualified(class))
                     .collect();
                 having.sort();
                 match &having[..] {
+                    [] if probes.iter().all(|p| p.fallback_none) => continue,
                     [] => "which no class of the project has".to_owned(),
                     _ => format!("which only classes below it have: `{}`", having.join("`, `")),
                 }
@@ -645,7 +713,7 @@ impl Seen {
             for (flag, default) in &signature.flags {
                 findings.extend(literal_flag(&qualified, signature, (flag, *default), seen));
             }
-            if self.public_api(model, function) {
+            if !model.complete || self.public_api(model, function) {
                 continue;
             }
             for optional in &signature.optional {
@@ -668,6 +736,7 @@ impl Seen {
                 ));
             }
         }
+        findings.extend(self.decided(model, &calls, &fixed));
         findings.extend(self.pass_throughs(model, &fixed, callee));
         findings
     }
@@ -737,15 +806,19 @@ impl Seen {
 impl Call {
     /// What the call passes for `parameter`: nothing, if its default holds.
     fn passes(&self, parameter: &Parameter) -> Option<Argument> {
+        self.argument(&parameter.name, parameter.at)
+    }
+
+    fn argument(&self, name: &str, at: Option<usize>) -> Option<Argument> {
         if self.spread {
             // It may pass anything: `None`, or a value that is not written.
             return Some(Argument { none: true, literal: None });
         }
-        let keyword = self.keywords.iter().find(|(keyword, _)| *keyword == parameter.name);
+        let keyword = self.keywords.iter().find(|(keyword, _)| *keyword == name);
         if let Some(&(_, argument)) = keyword {
             return Some(argument);
         }
-        let at = parameter.at.and_then(|at| at.checked_sub(usize::from(self.bound)));
+        let at = at.and_then(|at| at.checked_sub(usize::from(self.bound)));
         at.and_then(|at| self.positional.get(at)).copied()
     }
 }
