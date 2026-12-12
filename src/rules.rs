@@ -103,7 +103,7 @@ rules! {
     WallOfText, "wall-of-text", Warn, "Text in the README, a comment or a docstring that a reader cannot scan";
     TimeInTest, "time-in-test", Error, "A test waits for real time to pass, or reads the real clock"
         => TimeInTest, "it uses the clock at", "let the code tell the test its timing: give it something to wait on that says the work is done, or a clock that the test sets";
-    DeletionCandidate, "deletion-candidate", Off, "A private function and its exclusive helpers have no known production caller"
+    DeletionCandidate, "deletion-candidate", Off, "A private function, method, class or module has no known production use"
         select DeletionCandidate, "the helpers are at", "check imports, external entry points, reflection and side effects before deleting any definition";
     ForwardingChain, "forwarding-chain", Off, "A chain of private functions passes arguments unchanged"
         select ForwardingChain, "the next layers are at", "check caller keywords, import cycles and interface contracts before bypassing these functions";

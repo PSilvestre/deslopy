@@ -73,7 +73,7 @@ forwarding-chain = "warn"
 Run `deslopy --full` to see the groups, callers and estimated lines. Review each group before changing any code.
 
 The experimental `fix` command can produce a patch for [redundant conversions](docs/lints.md#redundant-conversion).
-It leaves the checkout unchanged. It never deletes functions or rewrites call chains.
+It leaves the checkout unchanged. It never deletes definitions or rewrites call chains.
 
 ```sh
 deslopy fix --verify "python3 -m pytest -q" --verify "ty check" > changes.patch
@@ -201,7 +201,7 @@ Coding agents, in `AGENTS.md`:
 | `unnecessary-factory` | A private function passes its arguments directly to one constructor. | warn |
 | `duplicate-policy` | Functions in separate modules repeat the same decision. | warn |
 | `redundant-conversion` | A list or tuple constructor repeats a conversion. | warn |
-| `deletion-candidate` | A private function has no known production caller. The report includes exclusive helpers. | off |
+| `deletion-candidate` | A private function, method, class or module has no known production use. | off |
 | `forwarding-chain` | At least two private functions pass the same arguments to the next layer. | off |
 | `constant-argument` | At least two calls pass the same literal to a parameter. | off |
 | `unused-parameter` | A function never reads the value that a caller supplies. | off |

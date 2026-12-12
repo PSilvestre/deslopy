@@ -391,6 +391,25 @@ python3 scripts/replay.py ../pytest --warn deletion-candidate 491888333 40ed6788
 No forwarding chain matched in the 44 projects. The CLI tests cover a chain across two modules and a shared target.
 Keep both rules off while we seek more examples.
 
+### Private methods, classes and modules
+
+I repeated the 44 scans with the wider deletion check. All scans completed.
+The original 40 groups remained. Four methods added 28 definition lines, for 586 lines in total.
+No whole class or module matched. All diagnostics outside the two experiments stayed the same.
+
+The first version reported 38 methods. Coverage.py and SQLAlchemy compute method names for dispatch.
+Pygments calls methods in platform branches that the local type analysis could not resolve.
+The check now skips classes with known dynamic lookup and protects unresolved private attribute names.
+It also skips stubs, inherited interfaces and classes that the code passes around.
+
+I removed one two-line method in a copy of an application. All 14 selected integration tests passed before and after.
+The other three methods still need review. These scans cannot rule out callers outside Python.
+
+I also changed two package copies to test the class and module checks.
+I removed the import of `rich._extension` and the call to `_WrapASGI2` in Starlette.
+Each report appeared after the edit and disappeared when I restored the reference.
+These controlled edits test detection. They give no evidence that either package can drop that code.
+
 ### Verified patches
 
 I ran the fix command in temporary copies of Scour 0.38.2 and Hyperlink 21.0.0.

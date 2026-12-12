@@ -491,19 +491,31 @@ It reads UTF-8 source and uses the local Python parser. Use a Python version tha
 ## deletion-candidate
 
 This experimental check defaults to off. It needs a complete scan.
-It starts at a private module function with no known production caller.
+It looks for private code with no known production use.
+
+- A function or method has no known caller. The check skips callbacks and decorated definitions.
+- A class has no reference from outside its body. Its methods can call each other.
+- A module has no known import or reference from another module. The check skips package initializers.
+
 A private helper joins the group when all its known callers belong to that group.
 A common helper can serve two branches of the group and still count once.
-A caller outside the group keeps the helper out. The check skips recursive groups.
+A caller outside the group keeps the helper out. The check skips recursive function groups.
 
-The check excludes decorated functions, callbacks, explicit exports, standard project entry points and names found in string literals.
-It flags names that also occur in tests. A test can mention an unrelated function with the same name.
-Check dynamic imports, plugin registration, side effects and external users.
-The estimate counts definition lines. It excludes changes to tests, imports and callers.
+The check limits class and method reports to classes without decorators, bases or metaclass arguments.
+It skips methods on base classes, protocol methods, stubs and methods with variable argument lists.
+A computed attribute lookup on a known instance can hide calls to any method on its class.
+The check skips these classes and their methods.
+
+Whole classes can contain plain methods, docstrings and `pass`. Whole modules can also contain imports and plain classes.
+The estimate counts each definition once. A whole module report counts every file line, including comments and imports.
+
+The check uses names in imports, strings and project entry points to protect possible users.
+A note identifies names that also occur in tests. Unrelated code can use the same name.
+Check dynamic imports, plugin registration, import side effects and external users before you delete code.
 
 ## forwarding-chain
 
-This experimental check defaults to off. It uses the same private functions and needs a complete scan.
+This experimental check defaults to off. It needs a complete scan and considers only private module functions.
 At least two functions must each return one call that passes every parameter in order.
 The check excludes defaults, variadic parameters, keyword arguments and asynchronous wrappers.
 It stops at a shared target and leaves unused groups to `deletion-candidate`.

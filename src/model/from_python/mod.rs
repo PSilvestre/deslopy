@@ -110,7 +110,7 @@ pub(crate) fn build(
         model
             .findings
             .extend(field_checks.iter().flat_map(|check| check(body, &resolver, &origin)));
-        found.seen.private_functions(body, &resolver, &origin, &functions);
+        found.seen.private_paths(body, &resolver, &origin, &functions, package);
         found.seen.delegates(body, &resolver, &origin, &model, package);
         references::read(&mut found, module, &resolver, body);
     }

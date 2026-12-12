@@ -37,7 +37,7 @@ const PLAIN: [&str; 5] = ["cache", "classmethod", "lru_cache", "override", "stat
 pub(super) struct Seen {
     checks: Checks,
     review_calls: bool,
-    paths: HashMap<ItemId, paths::Function>,
+    paths: paths::Paths,
     tested: HashSet<String>,
     clients: Clients,
     delegates: Vec<(Finding, Vec<ItemId>)>,
@@ -279,10 +279,18 @@ impl Seen {
         (file, module): (FileId, NodeId),
         resolver: &Resolver<'_, '_>,
     ) {
-        let [object, Expr::StringLiteral(key), rest @ ..] = &call.arguments.args[..] else {
+        let [object, key, rest @ ..] = &call.arguments.args[..] else {
             return;
         };
         let Some(name) = last_name(&call.func) else { return };
+        let Expr::StringLiteral(key) = key else {
+            if self.checks.contains(&Smell::DeletionCandidate)
+                && matches!(name, "getattr" | "setattr" | "delattr" | "hasattr")
+            {
+                self.paths.uncertain_classes.extend(class(object));
+            }
+            return;
+        };
         if !matches!((name, rest.len()), ("hasattr" | "delattr", 0) | ("getattr" | "setattr", 1)) {
             return;
         }
@@ -398,6 +406,12 @@ impl Seen {
         parents: &[AnyNodeRef<'_>],
         resolver: &Resolver<'_, '_>,
     ) {
+        if let Expr::Attribute(attribute) = expr
+            && self.checks.contains(&Smell::DeletionCandidate)
+            && attribute.attr.starts_with('_')
+        {
+            self.paths.mention(&attribute.attr);
+        }
         let direct = called(expr, parents).is_some();
         if let Expr::Attribute(attribute) = expr
             && (direct || self.tracks_names())
@@ -413,6 +427,9 @@ impl Seen {
 
     /// A private name used by a test, by reflection or in an export list can have other callers.
     pub(super) fn outside_use(&mut self, name: &str) {
+        if self.paths_enabled() && name.contains('_') && name.contains('.') {
+            self.paths.mention(name);
+        }
         if self.tracks_names() && name.starts_with('_') {
             self.outside_uses.insert(name.to_owned());
         }
@@ -425,6 +442,9 @@ impl Seen {
         // A test can import a private function under a public name.
         let mut aliases = HashSet::new();
         for statement in super::definitions::statements(body) {
+            if self.paths_enabled() {
+                paths::imports(statement, &mut self.tested);
+            }
             if let Stmt::ImportFrom(import) = statement {
                 for alias in &import.names {
                     if self.review_calls || self.paths_enabled() {
@@ -477,8 +497,7 @@ impl Seen {
                 .map(|class| class.item)
                 .collect(),
         };
-        let mut findings = self.paths(model);
-        findings.extend(self.parameters(model, &kinds, below));
+        let mut findings = self.parameters(model, &kinds, below);
         findings.extend(self.probes(model, &kinds, below));
         findings.extend(self.clients.findings(model));
         findings.extend(self.patterns.findings(model));
@@ -658,12 +677,6 @@ impl Seen {
             ItemKind::Type => constructor(call.target),
             _ => Some(call.target),
         };
-        let mut calls: HashMap<ItemId, Vec<&Call>> = HashMap::new();
-        for call in &self.calls {
-            if let Some(target) = callee(call) {
-                calls.entry(target).or_default().push(call);
-            }
-        }
         // A call through a protocol is one of each method of its name.
         let protocol_methods: HashSet<&str> = (items.iter())
             .filter(|item| item.parent.is_some_and(|class| kinds.protocols.contains(&class)))
@@ -688,7 +701,14 @@ impl Seen {
             })
             .collect();
         let delegates = std::mem::take(&mut self.delegates);
-        let mut findings = self.delegations(delegates, model, &calls, &fixed);
+        let mut findings = self.paths(model, &fixed, below);
+        let mut calls: HashMap<ItemId, Vec<&Call>> = HashMap::new();
+        for call in &self.calls {
+            if let Some(target) = callee(call) {
+                calls.entry(target).or_default().push(call);
+            }
+        }
+        findings.extend(self.delegations(delegates, model, &calls, &fixed));
         for (&function, signature) in &self.signatures {
             let item = &items[function.index()];
             let Some(seen) = calls.get(&function) else { continue };
