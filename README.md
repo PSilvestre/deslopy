@@ -1,11 +1,11 @@
-<p align="center"><img src="docs/logo.svg" alt="deslopy" width="400"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/PSilvestre/deslopy/main/docs/logo.svg" alt="deslopy" width="400"></p>
 
 deslopy finds the structure in a Python project that makes the code hard to change: modules
 that use each other in a circle, classes whose insides the callers work on, packages that show
 more than they hide. Line linters such as ruff and type checkers do not see these problems:
 each line is fine, and the design is not.
 
-<p align="center"><img src="docs/terminal.gif" alt="deslopy on a small shop project: a module cycle, a tangle, a field leak, a shallow module and a needless None check, each with a picture"><br><sub>The <a href="docs/demo/project">demo project</a>; <code>make demo</code> renders it again.</sub></p>
+<p align="center"><img src="https://raw.githubusercontent.com/PSilvestre/deslopy/main/docs/terminal.gif" alt="deslopy on a small shop project: a module cycle, a tangle, a field leak, a shallow module and a needless None check, each with a picture"><br><sub>The <a href="https://github.com/PSilvestre/deslopy/tree/main/docs/demo/project">demo project</a>; <code>make demo</code> renders it again.</sub></p>
 
 The rules are those of [A Philosophy of Software Design](https://web.stanford.edu/~ouster/cgi-bin/book.php)
 (Ousterhout): deep modules and narrow interfaces. deslopy brings the rules of
@@ -85,7 +85,7 @@ Two lists pass findings. Each holds one `<lint> <key>` per line, with `#` commen
 
 Set a lint to `error`, `warn` or `off` in `pyproject.toml`. An error fails the check, and a
 warning does not. The same file sets the limits that the lints count against:
-[docs/lints.md](docs/lints.md#limits) lists them.
+[docs/lints.md](https://github.com/PSilvestre/deslopy/blob/main/docs/lints.md#limits) lists them.
 
 ```toml
 [tool.deslopy.lints]
@@ -102,7 +102,7 @@ long-file.lines = 3000
 ```yaml
 # Builds deslopy from source, which needs Rust.
 - repo: https://github.com/PSilvestre/deslopy
-  rev: v0.6.0
+  rev: v0.6.1
   hooks:
     - id: deslopy
       args: [--baseline, .deslopy.baseline]
@@ -177,16 +177,16 @@ Coding agents, in `AGENTS.md`:
 
 The checks marked `off` are experimental. Enable each under `[tool.deslopy.lints]` with `"warn"` or `"error"`.
 
-[docs/lints.md](docs/lints.md) says what each lint finds and what it misses. The pictures below
-show four findings in the [demo project](docs/demo/project), and one way to fix each.
+[docs/lints.md](https://github.com/PSilvestre/deslopy/blob/main/docs/lints.md) says what each lint finds and what it misses. The pictures below
+show four findings in the [demo project](https://github.com/PSilvestre/deslopy/tree/main/docs/demo/project), and one way to fix each.
 
-![module-cycle: pricing.total asks discounts.value for the coupon, and discounts imports pricing back for gross; after, pricing hands discounts the gross amount, and discounts imports nothing](docs/module-cycle.svg)
+![module-cycle: pricing.total asks discounts.value for the coupon, and discounts imports pricing back for gross; after, pricing hands discounts the gross amount, and discounts imports nothing](https://raw.githubusercontent.com/PSilvestre/deslopy/main/docs/module-cycle.svg)
 
-![tangle: Warehouse.dispatch makes a Courier with itself, and the Courier reads the warehouse address back; after, the Warehouse gives the Courier its address, and the Courier no longer knows the Warehouse](docs/tangle.svg)
+![tangle: Warehouse.dispatch makes a Courier with itself, and the Courier reads the warehouse address back; after, the Warehouse gives the Courier its address, and the Courier no longer knows the Warehouse](https://raw.githubusercontent.com/PSilvestre/deslopy/main/docs/tangle.svg)
 
-![field-leak: pay checks and clears cart.items itself; after, it asks the cart whether it is empty, and tells it to clear, and only Cart works on its list](docs/field-leak.svg)
+![field-leak: pay checks and clears cart.items itself; after, it asks the cart whether it is empty, and tells it to clear, and only Cart works on its list](https://raw.githubusercontent.com/PSilvestre/deslopy/main/docs/field-leak.svg)
 
-![shallow-module: buy calls has, stock, set_stock and price of Catalog to take one item; after, Catalog has reserve, which does those steps, and shows three methods](docs/shallow-module.svg)
+![shallow-module: buy calls has, stock, set_stock and price of Catalog to take one item; after, Catalog has reserve, which does those steps, and shows three methods](https://raw.githubusercontent.com/PSilvestre/deslopy/main/docs/shallow-module.svg)
 
 The lints that read the code show the line they are about:
 
@@ -242,7 +242,7 @@ warning[parallel-hierarchy]: The subclasses of `orders.receipts.Receipt` and `or
 - The Python version is the environment's. Without an environment, it is the newest that ty knows.
 - deslopy reads the syntax that its ty version knows. It names each file that it cannot parse,
   and reads the rest.
-- [docs/lints.md](docs/lints.md) gives the limits of each lint, and how deslopy reads Python.
+- [docs/lints.md](https://github.com/PSilvestre/deslopy/blob/main/docs/lints.md) gives the limits of each lint, and how deslopy reads Python.
 
 ## License
 
