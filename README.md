@@ -56,6 +56,8 @@ deslopy: 7 errors, 2 warnings, well done!
   Errors and incomplete scans return 1. If deslopy cannot run or write a baseline, it returns 2.
 - deslopy reads the Python environment as ty does: `VIRTUAL_ENV`, an active Conda environment,
   `.venv`, or `python3`. Install the project's dependencies first.
+  For conditional dependencies, deslopy checks the Python minor version, host platform and architecture.
+  It treats unknown conditions, such as a Python patch version, as possible requirements.
 - `--python PATH`, or `python` in `[tool.deslopy.environment]`, names another environment.
 
 ## Adoption
@@ -103,7 +105,7 @@ long-file.lines = 3000
 ```yaml
 # Builds deslopy from source, which needs Rust.
 - repo: https://github.com/PSilvestre/deslopy
-  rev: v0.6.1
+  rev: v0.6.2
   hooks:
     - id: deslopy
       args: [--baseline, .deslopy.baseline]
