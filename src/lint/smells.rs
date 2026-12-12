@@ -4,8 +4,8 @@
 use super::{Diagnostic, Lint, Location, Picture, clickable, listed};
 use crate::model::{FileId, Model, Smell};
 
-pub(crate) fn experiments(enabled: impl Fn(Lint) -> bool) -> crate::model::Experiments {
-    Smell::EXPERIMENTS.iter().copied().filter(|smell| enabled(smell.report().0)).collect()
+pub(crate) fn checks(enabled: impl Fn(Lint) -> bool) -> crate::model::Checks {
+    Smell::SELECTABLE.iter().copied().filter(|smell| enabled(smell.report().0)).collect()
 }
 
 /// A report of each finding in scope.

@@ -1,20 +1,4 @@
-//! How much each lint counts. A project sets it in its `pyproject.toml`, as
-//! cargo's `[lints]` table does:
-//!
-//! ```toml
-//! [tool.deslopy.lints]
-//! lone-interface = "error"
-//! comment-noise = "off"
-//! ```
-//!
-//! An error fails the check. A warning is reported and does not fail it. A
-//! lint that is off is not reported. `lone-interface` warns: an interface can
-//! be an extension point that nothing uses yet. `navigation` warns: a reader
-//! that reaches through a part may have no better way. `repeated-switch`,
-//! `copied-override` and `parallel-hierarchy` warn: they propose a design
-//! pattern, and the code may be simpler without it. `pass-through-parameter`
-//! warns: the value may have no better place. `wall-of-text` warns: a reader
-//! may need the text as it is. Experimental lints are off by default. The rest are errors.
+//! A project sets lint levels under `[tool.deslopy.lints]`. The rule table supplies the defaults.
 
 use std::collections::BTreeMap;
 

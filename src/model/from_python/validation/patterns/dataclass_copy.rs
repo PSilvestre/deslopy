@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use ruff_python_ast::comparable::ComparableExpr;
+use ruff_python_ast::comparable::{ComparableExpr, ComparableStmt};
 use ruff_python_ast::helpers::{any_over_expr, body_without_leading_docstring};
 use ruff_python_ast::{Expr, ExprCall, Stmt, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::Ranged;
@@ -12,13 +12,7 @@ use crate::model::from_python::{Origin, Resolver};
 use crate::model::{Finding, ItemId, Smell};
 
 pub(super) fn find(body: &[Stmt], resolver: &Resolver<'_, '_>, origin: &Origin) -> Vec<Finding> {
-    let classes: HashMap<_, _> = body
-        .iter()
-        .filter_map(Stmt::as_class_def_stmt)
-        .filter_map(|class| {
-            Some((resolver.defined(class.name.start())?, (class, fields(class, resolver)?)))
-        })
-        .collect();
+    let classes = classes(body, resolver, true);
     if classes.is_empty() {
         return Vec::new();
     }
@@ -47,16 +41,27 @@ pub(super) fn find(body: &[Stmt], resolver: &Resolver<'_, '_>, origin: &Origin) 
     origin.findings(Smell::DataclassCopy, hits)
 }
 
-fn fields<'a>(class: &'a StmtClassDef, resolver: &Resolver<'_, '_>) -> Option<Vec<&'a str>> {
+fn fields<'a>(
+    class: &'a StmtClassDef,
+    resolver: &Resolver<'_, '_>,
+    frozen: bool,
+) -> Option<Vec<&'a str>> {
     let [decorator] = &class.decorator_list[..] else { return None };
-    let call = decorator.expression.as_call_expr()?;
-    let [option] = &call.arguments.keywords[..] else { return None };
-    if class.arguments.is_some()
-        || !call.arguments.args.is_empty()
-        || option.arg.as_deref()? != "frozen"
-        || !option.value.as_boolean_literal_expr()?.value
-        || !resolver.standard(&call.func, "dataclasses.pyi", "dataclass")
-    {
+    let decorator = match &decorator.expression {
+        Expr::Call(call) => {
+            let [option] = &call.arguments.keywords[..] else { return None };
+            if !call.arguments.args.is_empty()
+                || option.arg.as_deref()? != "frozen"
+                || !option.value.as_boolean_literal_expr()?.value
+            {
+                return None;
+            }
+            call.func.as_ref()
+        }
+        bare if !frozen => bare,
+        _ => return None,
+    };
+    if class.arguments.is_some() || !resolver.standard(decorator, "dataclasses.pyi", "dataclass") {
         return None;
     }
     body_without_leading_docstring(&class.body)
@@ -82,6 +87,15 @@ fn fields<'a>(class: &'a StmtClassDef, resolver: &Resolver<'_, '_>) -> Option<Ve
 }
 
 type Classes<'a> = HashMap<ItemId, (&'a StmtClassDef, Vec<&'a str>)>;
+
+fn classes<'a>(body: &'a [Stmt], resolver: &Resolver<'_, '_>, frozen: bool) -> Classes<'a> {
+    body.iter()
+        .filter_map(Stmt::as_class_def_stmt)
+        .filter_map(|class| {
+            Some((resolver.defined(class.name.start())?, (class, fields(class, resolver, frozen)?)))
+        })
+        .collect()
+}
 
 fn changed<'a>(
     function: &StmtFunctionDef,
@@ -141,4 +155,56 @@ fn arguments<'a, 'f>(
         args.insert(field, &key.value);
     }
     (args.len() == fields.len()).then_some(args)
+}
+
+/// Matching fields alone do not show a cost. Require a complete conversion with no other work.
+pub(super) fn conversions(
+    body: &[Stmt],
+    resolver: &Resolver<'_, '_>,
+    origin: &Origin,
+) -> Vec<Finding> {
+    let classes = classes(body, resolver, false);
+    if classes.len() < 2 {
+        return Vec::new();
+    }
+    let hits = body.iter().filter_map(Stmt::as_function_def_stmt).filter_map(|function| {
+        if !function.decorator_list.is_empty()
+            || function.is_async
+            || function.parameters.len() != 1
+        {
+            return None;
+        }
+        let input = &function.parameters.iter_non_variadic_params().next()?.parameter;
+        let call = super::returned(body_without_leading_docstring(&function.body))?;
+        let (a, _) = classes.get(&resolver.single(input.annotation.as_deref()?)?)?;
+        let (b, fields) = classes.get(&resolver.single(&call.func)?)?;
+        let first = body_without_leading_docstring(&a.body);
+        let second = body_without_leading_docstring(&b.body);
+        if a.name == b.name
+            || fields.len() < 3
+            || !first.iter().map(ComparableStmt::from).eq(second.iter().map(ComparableStmt::from))
+            || a.decorator_list[0].expression.is_call_expr()
+                != b.decorator_list[0].expression.is_call_expr()
+        {
+            return None;
+        }
+        for (field, arg) in arguments(call, fields)? {
+            let attr = arg.as_attribute_expr()?;
+            if attr.attr.as_str() != field || super::name(&attr.value)? != input.name.as_str() {
+                return None;
+            }
+        }
+        Some((
+            format!(".{} {} -> {}", function.name, a.name, b.name),
+            format!(
+                "`{}` copies all {} fields from `{}` to `{}`",
+                function.name,
+                fields.len(),
+                a.name,
+                b.name
+            ),
+            (resolver.line(call), resolver.quote(call)),
+        ))
+    });
+    origin.findings(Smell::RedundantModel, hits)
 }

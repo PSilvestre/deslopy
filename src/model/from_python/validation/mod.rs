@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use ruff_python_ast::comparable::ComparableExpr;
 use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor};
 use ruff_python_ast::{
     AnyNodeRef, CmpOp, Comprehension, Expr, ExprCall, ExprContext, Stmt, StmtFunctionDef, UnaryOp,
@@ -11,6 +12,7 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextSize};
 
 mod clients;
+mod delegation;
 mod patterns;
 pub(super) use patterns::field_checks;
 mod transfers;
@@ -19,7 +21,7 @@ use super::definitions::{called, last_name};
 use super::inherit::{Bases, bare, nearest, reached};
 use super::interfaces::Class;
 use super::resolve::Resolver;
-use crate::model::{Experiments, FileId, Finding, ItemId, ItemKind, Model, NodeId, Smell, Wrapper};
+use crate::model::{Checks, FileId, Finding, ItemId, ItemKind, Model, NodeId, Smell, Wrapper};
 use crate::words::{agreeing, counted};
 use clients::Clients;
 use transfers::{Chains, Legs, clumps};
@@ -30,8 +32,9 @@ const PLAIN: [&str; 5] = ["cache", "classmethod", "lru_cache", "override", "stat
 /// What the references pass sees of functions and their calls.
 #[derive(Default)]
 pub(super) struct Seen {
-    experiments: Experiments,
+    checks: Checks,
     clients: Clients,
+    delegates: Vec<(Finding, Vec<ItemId>)>,
     patterns: patterns::Patterns,
     outside_uses: HashSet<String>,
     signatures: HashMap<ItemId, Signature>,
@@ -47,7 +50,7 @@ pub(super) struct Seen {
     initialized: HashSet<ItemId>,
     dynamic: HashSet<(ItemId, String)>,
     probes: Vec<Probe>,
-    checks: Vec<Check>,
+    decisions: Vec<Check>,
 }
 
 /// A check whose answer the types give.
@@ -89,6 +92,7 @@ struct Signature {
     optional: Vec<Parameter>,
     /// The parameters that the body branches on, with their default.
     flags: Vec<(Parameter, bool)>,
+    selector: Option<(Parameter, String)>,
     /// Each parameter but `*args` and `**kwargs`, and its place among the positional ones.
     names: Vec<(String, Option<usize>)>,
     /// The parameters that the body only hands on, each with the call it is handed to.
@@ -115,8 +119,8 @@ struct Parameter {
 }
 
 /// What a call passes for one parameter.
-#[derive(Clone, Copy)]
 struct Argument {
+    choice: Option<String>,
     /// It may be `None`.
     none: bool,
     /// It is `True` or `False`, written so.
@@ -139,8 +143,8 @@ struct Call {
 }
 
 impl Seen {
-    pub(super) fn new(experiments: Experiments) -> Self {
-        Self { experiments, ..Self::default() }
+    pub(super) fn new(checks: Checks) -> Self {
+        Self { checks, ..Self::default() }
     }
 
     pub(super) fn signature(
@@ -150,23 +154,29 @@ impl Seen {
         (file, module): (FileId, NodeId),
         resolver: &Resolver<'_, '_>,
     ) {
-        self.patterns.read(&self.experiments, function, (item, items), file, resolver);
+        self.patterns.read(&self.checks, function, (item, items), file, resolver);
         let plain = function.decorator_list.iter().all(|decorator| {
             last_name(&decorator.expression).is_some_and(|name| PLAIN.contains(&name))
         });
         if !plain {
             return;
         }
-        if self.experiments.contains(&Smell::RepeatedOperation) {
+        if self.checks.contains(&Smell::RepeatedOperation) {
             self.clients.read(function, item, file, resolver);
         }
         let parameters = &function.parameters;
         let positional = parameters.posonlyargs.len() + parameters.args.len();
-        let clumps = self.experiments.contains(&Smell::DataClump);
+        let clumps = self.checks.contains(&Smell::DataClump);
         let (mut passed, used) = handed_on(function, clumps.then_some(resolver));
         let branches = branched(function);
         let mut optional = Vec::new();
         let mut flags = Vec::new();
+        let choice = self
+            .checks
+            .contains(&Smell::SpeculativeGenerality)
+            .then(|| delegation::selector(function))
+            .flatten();
+        let mut selector = None;
         let mut names = Vec::new();
         let mut handed = Vec::new();
         // Only data clumps count the first parameter after the receiver.
@@ -181,6 +191,11 @@ impl Seen {
                 quote: resolver.quote(param),
             };
             names.push((name.to_owned(), at));
+            if let Some((subject, value)) = &choice
+                && name == *subject
+            {
+                selector = Some((describe(), value.clone()));
+            }
             if param.default.as_deref().is_some_and(Expr::is_none_literal_expr)
                 || param
                     .parameter
@@ -211,7 +226,7 @@ impl Seen {
             .map(|(name, _)| name.to_owned())
             .collect();
         let annotation = function.returns.as_deref().filter(|ty| resolver.optional_annotation(ty));
-        let private = self.experiments.contains(&Smell::UnusedReturn)
+        let private = self.checks.contains(&Smell::UnusedReturn)
             && function.name.starts_with('_')
             && !function.name.ends_with("__")
             && !function.is_async
@@ -239,6 +254,7 @@ impl Seen {
             module,
             optional,
             flags,
+            selector,
             names,
             handed,
             result,
@@ -268,6 +284,11 @@ impl Seen {
         }
         let arguments = &call.arguments;
         let passed = |value: &Expr| Argument {
+            choice: self
+                .checks
+                .contains(&Smell::SpeculativeGenerality)
+                .then(|| delegation::literal(value))
+                .flatten(),
             none: resolver.may_be_none(value),
             literal: value.as_boolean_literal_expr().map(|literal| literal.value),
         };
@@ -308,7 +329,7 @@ impl Seen {
 
     pub(super) fn probe(
         &mut self,
-        call: &ExprCall,
+        (call, parent): (&ExprCall, Option<&AnyNodeRef<'_>>),
         class: impl FnOnce(&Expr) -> Option<ItemId>,
         (file, module): (FileId, NodeId),
         resolver: &Resolver<'_, '_>,
@@ -324,6 +345,19 @@ impl Seen {
         if !call.arguments.keywords.is_empty()
             || super::definitions::dunder(attribute)
             || !resolver.standard(&call.func, "builtins.pyi", name)
+        {
+            return;
+        }
+        if let Some(AnyNodeRef::StmtIf(branch)) = parent
+            && branch.test.start() == call.start()
+            && ruff_python_ast::helpers::any_over_body(&branch.body, |expr| {
+                let Some(method) = expr.as_call_expr().and_then(|c| c.func.as_attribute_expr())
+                else {
+                    return false;
+                };
+                method.attr.as_str() == attribute
+                    && ComparableExpr::from(method.value.as_ref()) == ComparableExpr::from(object)
+            })
         {
             return;
         }
@@ -391,11 +425,21 @@ impl Seen {
         }) {
             return;
         }
-        let subject = operands.iter().find_map(|operand| operand.as_name_expr());
-        let subject = subject.map(|name| name.id.to_string());
+        let subject =
+            operands.iter().find_map(|operand| operand.as_name_expr()).map(|n| n.id.to_string());
+        // A decorated entry point may validate inputs. Its local values are still checkable.
+        if holder.is_some_and(|id| !self.signatures.contains_key(&id))
+            && let Some(name) = &subject
+            && parents
+                .iter()
+                .filter_map(|node| node.as_stmt_function_def())
+                .any(|f| f.parameters.iter().any(|p| p.name().as_str() == name))
+        {
+            return;
+        }
         let (at, written) = ((file, resolver.line(expr)), resolver.written_as(expr));
         let quote = resolver.quote(expr);
-        self.checks.push(Check { holder, answer, subject, module, at, written, quote });
+        self.decisions.push(Check { holder, answer, subject, module, at, written, quote });
     }
 
     pub(super) fn export(&mut self, items: impl IntoIterator<Item = ItemId>, package: bool) {
@@ -412,7 +456,7 @@ impl Seen {
     ) {
         let direct = called(expr, parents).is_some();
         if let Expr::Attribute(attribute) = expr
-            && (direct || self.experiments.contains(&Smell::UnusedReturn))
+            && (direct || self.checks.contains(&Smell::UnusedReturn))
             && resolver.unknown(&attribute.value)
         {
             self.outside_use(attribute.attr.as_str());
@@ -424,13 +468,13 @@ impl Seen {
 
     /// A private name used by a test, by reflection or in an export list can have other callers.
     pub(super) fn outside_use(&mut self, name: &str) {
-        if self.experiments.contains(&Smell::UnusedReturn) && name.starts_with('_') {
+        if self.checks.contains(&Smell::UnusedReturn) && name.starts_with('_') {
             self.outside_uses.insert(name.to_owned());
         }
     }
 
     pub(super) fn test_uses(&mut self, body: &[Stmt], resolver: &Resolver<'_, '_>) {
-        if !self.experiments.contains(&Smell::UnusedReturn) {
+        if !self.checks.contains(&Smell::UnusedReturn) {
             return;
         }
         // A test can import a private function under a public name.
@@ -462,7 +506,12 @@ impl Seen {
     }
 
     /// The findings of `over-validation`, `literal-flag` and `pass-through-parameter`.
-    pub(super) fn settle(self, model: &Model, classes: &[Class], below: &Bases) -> Vec<Finding> {
+    pub(super) fn settle(
+        mut self,
+        model: &Model,
+        classes: &[Class],
+        below: &Bases,
+    ) -> Vec<Finding> {
         let kinds = Kinds {
             foreign: classes.iter().filter(|class| class.foreign).map(|class| class.item).collect(),
             protocols: classes
@@ -493,9 +542,7 @@ impl Seen {
                 return true;
             }
             let Some(name) = check.subject.as_deref() else { return false };
-            let Some(signature) = self.signatures.get(&id) else {
-                return model.items[id.index()].kind == ItemKind::Function;
-            };
+            let Some(signature) = self.signatures.get(&id) else { return false };
             let Some((_, at)) = signature.names.iter().find(|(p, _)| p == name) else {
                 return false;
             };
@@ -509,7 +556,7 @@ impl Seen {
             seen.iter().any(|call| call.argument(name, *at).is_some_and(|arg| arg.none))
         };
         let mut by_key: BTreeMap<(String, &str), Vec<&Check>> = BTreeMap::new();
-        for check in self.checks.iter().filter(|check| !boundary(check)) {
+        for check in self.decisions.iter().filter(|check| !boundary(check)) {
             let holder = check
                 .holder
                 .map_or_else(|| model.tree.display(check.module), |item| model.qualified(item));
@@ -631,7 +678,7 @@ impl Seen {
 
     /// The findings of each function's signature: a parameter that lets in `None` that no call
     /// passes, a literal flag, a result that is never `None`, and a pass-through.
-    fn parameters(&self, model: &Model, kinds: &Kinds, below: &Bases) -> Vec<Finding> {
+    fn parameters(&mut self, model: &Model, kinds: &Kinds, below: &Bases) -> Vec<Finding> {
         let items = &model.items;
         let methods: HashMap<(ItemId, &str), ItemId> = (items.iter().enumerate())
             .filter(|(_, item)| item.kind == ItemKind::Function)
@@ -684,7 +731,8 @@ impl Seen {
                 escaped.contains(&function) || stands_in
             })
             .collect();
-        let mut findings = Vec::new();
+        let delegates = std::mem::take(&mut self.delegates);
+        let mut findings = self.delegations(delegates, model, &calls, &fixed);
         for (&function, signature) in &self.signatures {
             let item = &items[function.index()];
             let Some(seen) = calls.get(&function) else { continue };
@@ -701,10 +749,9 @@ impl Seen {
                     "all {} of `{qualified}` discard its return value",
                     counted(seen.len(), "known call")
                 );
-                findings.push(finding(
+                findings.push(signature.finding(
                     Smell::UnusedReturn,
                     &qualified,
-                    signature,
                     result,
                     message,
                     seen.iter().map(|call| call.site).collect(),
@@ -716,6 +763,7 @@ impl Seen {
             if !model.complete || self.public_api(model, function) {
                 continue;
             }
+            findings.extend(signature.single_choice(&qualified, seen));
             for optional in &signature.optional {
                 findings.extend(over_validation(&qualified, signature, optional, seen));
             }
@@ -726,10 +774,9 @@ impl Seen {
                     "`{qualified}` lets its result be None, but its {returns} never {give} None"
                 );
                 let also = seen.iter().map(|call| call.site).collect();
-                findings.push(finding(
+                findings.push(signature.finding(
                     Smell::OverValidation,
                     &qualified,
-                    signature,
                     result,
                     message,
                     also,
@@ -787,7 +834,7 @@ impl Seen {
             .map(|(&function, _)| function)
             .collect();
         let mut findings = Vec::new();
-        if self.experiments.contains(&Smell::DataClump) {
+        if self.checks.contains(&Smell::DataClump) {
             findings = clumps(&legs, model, &self.signatures, fixed);
             // The pass-through rule leaves out the first parameter the function works on.
             legs.retain(|&(function, name), _| {
@@ -805,21 +852,21 @@ impl Seen {
 
 impl Call {
     /// What the call passes for `parameter`: nothing, if its default holds.
-    fn passes(&self, parameter: &Parameter) -> Option<Argument> {
+    fn passes(&self, parameter: &Parameter) -> Option<&Argument> {
         self.argument(&parameter.name, parameter.at)
     }
 
-    fn argument(&self, name: &str, at: Option<usize>) -> Option<Argument> {
+    fn argument(&self, name: &str, at: Option<usize>) -> Option<&Argument> {
         if self.spread {
             // It may pass anything: `None`, or a value that is not written.
-            return Some(Argument { none: true, literal: None });
+            return Some(&Argument { none: true, literal: None, choice: None });
         }
         let keyword = self.keywords.iter().find(|(keyword, _)| *keyword == name);
-        if let Some(&(_, argument)) = keyword {
+        if let Some((_, argument)) = keyword {
             return Some(argument);
         }
         let at = at.and_then(|at| at.checked_sub(usize::from(self.bound)));
-        at.and_then(|at| self.positional.get(at)).copied()
+        at.and_then(|at| self.positional.get(at))
     }
 }
 
@@ -846,7 +893,7 @@ fn literal_flag(
         set.len(),
         seen.len()
     );
-    Some(finding(Smell::LiteralFlag, function, signature, flag, message, set))
+    Some(signature.finding(Smell::LiteralFlag, function, flag, message, set))
 }
 
 /// A finding for `optional` of `function`, `pkg.mod.f`, if none of its calls
@@ -867,30 +914,32 @@ fn over_validation(
     };
     let message = format!("`{function}` lets `{}` be None, but {calls} None", optional.name);
     let also = seen.iter().map(|call| call.site).collect();
-    Some(finding(Smell::OverValidation, function, signature, optional, message, also))
+    Some(signature.finding(Smell::OverValidation, function, optional, message, also))
 }
 
-/// A finding on `parameter` of `function`, with the calls at `also`.
-fn finding(
-    smell: Smell,
-    function: &str,
-    signature: &Signature,
-    parameter: &Parameter,
-    message: String,
-    mut also: Vec<(FileId, u32)>,
-) -> Finding {
-    also.sort();
-    also.dedup();
-    Finding {
-        smell,
-        key: format!("{function}({})", parameter.name),
-        message,
-        module: signature.module,
-        at: (signature.file, parameter.line),
-        quote: parameter.quote.clone(),
-        also,
-        notes: Vec::new(),
-        kinds: Vec::new(),
+impl Signature {
+    /// A finding on `parameter` of `function`, with the calls at `also`.
+    fn finding(
+        &self,
+        smell: Smell,
+        function: &str,
+        parameter: &Parameter,
+        message: String,
+        mut also: Vec<(FileId, u32)>,
+    ) -> Finding {
+        also.sort();
+        also.dedup();
+        Finding {
+            smell,
+            key: format!("{function}({})", parameter.name),
+            message,
+            module: self.module,
+            at: (self.file, parameter.line),
+            quote: parameter.quote.clone(),
+            also,
+            notes: Vec::new(),
+            kinds: Vec::new(),
+        }
     }
 }
 

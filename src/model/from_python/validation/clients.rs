@@ -31,12 +31,7 @@ impl Clients {
         file: FileId,
         resolver: &Resolver<'_, '_>,
     ) {
-        let names = function
-            .parameters
-            .iter_non_variadic_params()
-            .map(|p| p.parameter.name.as_str())
-            .collect();
-        Read { clients: self, names: Parameters(names), caller, file, resolver }
+        Read { clients: self, names: Parameters::new(function), caller, file, resolver }
             .visit_body(&function.body);
     }
 
@@ -71,7 +66,28 @@ impl Clients {
 }
 
 /// Match parameter positions across callers with different local names.
-struct Parameters<'a>(Vec<&'a str>);
+pub(super) struct Parameters<'a>(Vec<&'a str>);
+
+impl<'a> Parameters<'a> {
+    pub(super) fn new(function: &'a StmtFunctionDef) -> Self {
+        Self(
+            function
+                .parameters
+                .iter_non_variadic_params()
+                .map(|p| p.parameter.name.as_str())
+                .collect(),
+        )
+    }
+
+    pub(super) fn normalized(&self, expr: &Expr) -> String {
+        let mut normalized = expr.clone();
+        self.visit_expr(&mut normalized);
+        Generator::new(&Indentation::default(), LineEnding::default())
+            .expr(&normalized)
+            .escape_debug()
+            .to_string()
+    }
+}
 
 impl Transformer for Parameters<'_> {
     fn visit_expr(&self, expr: &mut Expr) {
@@ -128,24 +144,14 @@ impl Read<'_, '_, '_> {
             if !self.resolver.bound(&call.func) {
                 return true;
             }
-            let targets = self.resolver.items(&call.func);
-            let [target] = targets[..] else { return true };
+            let Some(target) = self.resolver.single(&call.func) else { return true };
             methods.push(target);
             receiver.replace(name.id.to_string()).is_some_and(|r| r != name.id.as_str())
         });
         if invalid {
             return None;
         }
-        let mut normalized = expr.clone();
-        self.names.visit_expr(&mut normalized);
-        Some(Calls {
-            receiver: receiver?,
-            methods,
-            shape: Generator::new(&Indentation::default(), LineEnding::default())
-                .expr(&normalized)
-                .escape_debug()
-                .to_string(),
-        })
+        Some(Calls { receiver: receiver?, methods, shape: self.names.normalized(expr) })
     }
 
     fn record(&mut self, first: ItemId, second: ItemId, shape: String, stmt: &Stmt) {

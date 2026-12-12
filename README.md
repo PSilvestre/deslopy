@@ -167,6 +167,11 @@ Coding agents, in `AGENTS.md`:
 | `parallel-hierarchy` | Two classes whose subclasses come in pairs, one in each for each kind. | warn |
 | `wall-of-text` | Text in the README, a comment or a docstring that a reader cannot scan. | warn |
 | `time-in-test` | A test that sleeps, or reads the real clock. | error |
+| `pass-through-layer` | A module only forwards calls to another module. | warn |
+| `speculative-generality` | Every known call selects one branch of a private function. | warn |
+| `redundant-model` | A converter copies every field between matching dataclasses. | warn |
+| `unnecessary-factory` | A private function passes its arguments directly to one constructor. | warn |
+| `duplicate-policy` | Functions in separate modules repeat the same decision. | warn |
 | `repeated-operation` | Two client modules repeat the same pair of method calls on one object. | off |
 | `data-clump` | Three or more parameters travel together through two calls across modules. | off |
 | `unused-return-value` | Every known caller discards a private function's result. | off |

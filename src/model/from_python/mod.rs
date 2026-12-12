@@ -29,7 +29,7 @@ use ruff_db::system::{SystemPath, SystemPathBuf};
 use ruff_source_file::LineIndex;
 use ruff_text_size::{TextRange, TextSize};
 
-use crate::model::{Experiments, File, FileId, Finding, Model, NodeId, NodeKind, Smell, Tree};
+use crate::model::{Checks, File, FileId, Finding, Model, NodeId, NodeKind, Smell, Tree};
 use db::Db;
 use resolve::Resolver;
 use syntax::Syntax;
@@ -44,7 +44,7 @@ pub(crate) fn build(
     project: &toml::Table,
     python: Option<&Path>,
     scope: Option<&str>,
-    experiments: Experiments,
+    checks: Checks,
 ) -> Result<Model, Error> {
     let named = environment::named(root, project, python)?;
     let outside = resolve::outside(project, &root.join("pyproject.toml").display().to_string())?;
@@ -96,8 +96,8 @@ pub(crate) fn build(
         inherit::read(&resolver, &model.items, &db.parsed(file).syntax().body, &mut inherited);
     }
     model.bases = inherit::merge(&mut model.items, &mut sites, &mut functions, inherited);
-    let field_checks = validation::field_checks(&experiments);
-    let mut found = references::Found::new(experiments);
+    let field_checks = validation::field_checks(&checks);
+    let mut found = references::Found::new(checks);
     for &(file, id, node) in &sources {
         let semantic = db.semantic(file);
         let resolver = Resolver::new(&semantic, &sites, &values, &outside);
@@ -105,10 +105,11 @@ pub(crate) fn build(
         let module = references::Module { id, node, package, items: &model.items };
         let parsed = db.parsed(file);
         let body = &parsed.syntax().body;
-        model.findings.extend(field_checks.iter().flat_map(|check| {
-            let origin = Origin { name: model.tree.display(node), node, file: id };
-            check(body, &resolver, &origin)
-        }));
+        let origin = Origin { name: model.tree.display(node), node, file: id };
+        model
+            .findings
+            .extend(field_checks.iter().flat_map(|check| check(body, &resolver, &origin)));
+        found.seen.delegates(body, &resolver, &origin, &model, package);
         references::read(&mut found, module, &resolver, body);
     }
     found.mark_setup(&mut model.items);

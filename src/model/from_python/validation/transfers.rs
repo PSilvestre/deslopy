@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{Signature, finding};
+use super::Signature;
 use crate::limits::Limit;
 use crate::model::{FileId, Finding, ItemId, Model, Smell};
 use ruff_text_size::TextSize;
@@ -67,7 +67,7 @@ pub(super) fn clumps(
                 "`{origin}` passes `{names}` together through `{path}`. The last function uses all of them"
             );
             let sites = route.into_iter().map(|(_, at, _)| at).collect();
-            let mut found = finding(Smell::DataClump, &origin, signature, group[0], message, sites);
+            let mut found = signature.finding(Smell::DataClump, &origin, group[0], message, sites);
             found.key = format!("{origin}({names})");
             findings.push(found);
         }
@@ -135,7 +135,7 @@ impl<'a> Chains<'a> {
                 names[names.len() - 1]
             );
             let mut found =
-                finding(Smell::PassThrough, &names[0], signature, parameter, message, also);
+                signature.finding(Smell::PassThrough, &names[0], parameter, message, also);
             found.notes.push(format!("the path: `{}`", names.join("` → `")));
             if handed.len() > 1 {
                 let others: Vec<&str> = handed[1..].iter().map(|&(_, name, _)| name).collect();

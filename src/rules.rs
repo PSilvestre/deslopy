@@ -22,13 +22,13 @@ impl Level {
 macro_rules! rules {
     ($($rule:ident, $name:literal, $level:ident, $description:literal
         $(=> $kind:ident, $places:literal, $help:literal)*
-        $(experiment $extra:ident, $also:literal, $hint:literal)?;
+        $(select $extra:ident, $also:literal, $hint:literal)?;
     )*) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
         pub(crate) enum Smell { $($($kind,)* $($extra,)?)* }
 
         impl Smell {
-            pub(crate) const EXPERIMENTS: &'static [Self] = &[$($(Self::$extra,)?)*];
+            pub(crate) const SELECTABLE: &'static [Self] = &[$($(Self::$extra,)?)*];
 
             pub(crate) fn report(self) -> (Lint, &'static str, &'static str) {
                 match self {
@@ -104,25 +104,35 @@ rules! {
     TimeInTest, "time-in-test", Error, "A test waits for real time to pass, or reads the real clock"
         => TimeInTest, "it uses the clock at", "let the code tell the test its timing: give it something to wait on that says the work is done, or a clock that the test sets";
     RepeatedOperation, "repeated-operation", Off, "Independent clients repeat an operation on the same type"
-        experiment RepeatedOperation, "the other clients are at", "give the receiver one method for the shared operation";
+        select RepeatedOperation, "the other clients are at", "give the receiver one method for the shared operation";
     DataClump, "data-clump", Off, "Several parameters travel together through multiple calls"
-        experiment DataClump, "the values travel through", "consider one value object for the group if the values describe one concept";
+        select DataClump, "the values travel through", "consider one value object for the group if the values describe one concept";
     UnusedReturn, "unused-return-value", Off, "All known production calls discard a private function’s result"
-        experiment UnusedReturn, "the calls are at", "check whether callers missed the result, or simplify the return while preserving side effects";
+        select UnusedReturn, "the calls are at", "check whether callers missed the result, or simplify the return while preserving side effects";
     RepeatedTraversal, "repeated-traversal", Off, "Methods repeat the same traversal of their children"
-        experiment RepeatedTraversal, "the other sites are at", "share an iterator that yields each node before it reads its children";
+        select RepeatedTraversal, "the other sites are at", "share an iterator that yields each node before it reads its children";
     RepeatedAdapter, "repeated-adapter", Off, "Functions repeat a capability check and its fallback"
-        experiment RepeatedAdapter, "the other sites are at", "share the translation in one function, preserving its error handling";
+        select RepeatedAdapter, "the other sites are at", "share the translation in one function, preserving its error handling";
     ConstructorFamily, "constructor-family", Off, "Separate switches choose matching families of constructors"
-        experiment ConstructorFamily, "the other sites are at", "select the constructors together and pass each caller the constructor it needs";
+        select ConstructorFamily, "the other sites are at", "select the constructors together and pass each caller the constructor it needs";
     DataclassCopy, "dataclass-copy", Off, "A second constructor changes one dataclass field"
-        experiment DataclassCopy, "also at", "consider dataclasses.replace for the changed field";
+        select DataclassCopy, "also at", "consider dataclasses.replace for the changed field";
     RepeatedStateScope, "repeated-state-scope", Off, "Methods save and restore the same temporary state"
-        experiment RepeatedStateScope, "also at", "share a context manager that restores the saved value on every exit";
+        select RepeatedStateScope, "also at", "share a context manager that restores the saved value on every exit";
     RepeatedProperty, "repeated-property", Off, "Properties repeat the same mapping access"
-        experiment RepeatedProperty, "also at", "consider a shared descriptor that preserves field types and documentation";
+        select RepeatedProperty, "also at", "consider a shared descriptor that preserves field types and documentation";
     RepeatedHandlerChain, "repeated-handler-chain", Off, "Functions repeat the same ordered handlers"
-        experiment RepeatedHandlerChain, "also at", "share the ordered calls and stop at the first result other than None";
+        select RepeatedHandlerChain, "also at", "share the ordered calls and stop at the first result other than None";
+    PassThroughLayer, "pass-through-layer", Warn, "A module forwards every function to one other module"
+        select PassThroughLayer, "also at", "consider importing the target functions directly";
+    SpeculativeGenerality, "speculative-generality", Warn, "Every known call selects the same branch of a private function"
+        select SpeculativeGenerality, "its calls are at", "keep the selected behavior until another caller needs a choice";
+    RedundantModel, "redundant-model", Warn, "A converter copies every field between identical dataclasses"
+        select RedundantModel, "also at", "share a model if both types represent the same concept";
+    UnnecessaryFactory, "unnecessary-factory", Warn, "A private function only forwards arguments to one constructor"
+        select UnnecessaryFactory, "its calls are at", "consider calling the constructor directly";
+    DuplicatePolicy, "duplicate-policy", Warn, "Functions in separate modules repeat the same decision"
+        select DuplicatePolicy, "the others are at", "share the predicate if the decisions must change together";
     EmptyClaim, "empty-claim", Off, "The README makes a promotional claim without supporting detail";
     RepeatedPitch, "repeated-pitch", Off, "The README repeats a description across sections";
     SectionBloat, "section-bloat", Off, "Several short README sections could form one list";

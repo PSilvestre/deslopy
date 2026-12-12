@@ -34,3 +34,28 @@ def _square(n: int) -> int:
 
 def run() -> int:
     return _square(5)
+
+
+def register(handler):
+    return handler
+
+
+@register
+def webhook(size: int):
+    if size is None:
+        raise ValueError("missing size")
+    local = _square(size)
+    if local is None:
+        raise ValueError("missing local")
+    return size * local
+
+
+def formats(names: list[str] | None = None):
+    if names is None:
+        names = []
+    if not isinstance(names, list):
+        raise TypeError("invalid format list")
+    return names
+
+
+formats()

@@ -20,7 +20,7 @@ use crate::limits::Limit;
 use crate::model::{File, FileId, ItemId, Model, NodeId, Reference};
 use crate::words::{counted, listed};
 
-pub(crate) use smells::experiments;
+pub(crate) use smells::checks;
 
 pub(crate) use crate::rules::Lint;
 

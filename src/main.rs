@@ -212,8 +212,8 @@ fn run(options: Options) -> Result<bool, Error> {
     let baseline = options.baseline.as_deref().map(List::baseline).transpose()?;
     let scope = options.scope.as_deref();
     let enabled = |lint| levels.of(lint) != Level::Off;
-    let experiments = lint::experiments(enabled);
-    let mut model = model::build(&root, &project, options.python.as_deref(), scope, experiments)?;
+    let checks = lint::checks(enabled);
+    let mut model = model::build(&root, &project, options.python.as_deref(), scope, checks)?;
     let history = log.read(&mut model)?;
     let mut all = lint::check(&model, enabled);
     if let Some(history) = &history {

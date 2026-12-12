@@ -433,6 +433,40 @@ error[time-in-test]: `tests.test_clock.test_waits_for_the_worker` uses the real 
 - A fake clock, `freezegun.freeze_time` or `time_machine.travel`, covers the test that it is in
   or on, and all of a module that it is in at the top.
 
+## pass-through-layer
+
+A module has at least two functions. Each returns a call to the same other module.
+Each passes its parameters once, in order. The module can also contain imports and a docstring.
+The check skips package initializers, decorators, default arguments, async functions and argument changes.
+All functions need known callers. Keep a public facade when it protects clients from changes in the implementation.
+
+## speculative-generality
+
+A private function starts with an equality test against a string or integer and has an alternative branch.
+At least two known calls pass the tested literal. An omitted argument, unpacking, or another value cancels the warning.
+Check for callers outside the project before you remove the choice.
+
+## redundant-model
+
+A function copies at least three fields from one dataclass to another in the same module.
+It must pass each field to the matching field of the constructor. The declarations must match, including types and defaults.
+The check accepts plain dataclasses and frozen dataclasses. It skips methods, base classes, and extra decorators.
+Keep separate models when they define different contracts.
+
+## unnecessary-factory
+
+A private module function returns one call to a project class.
+It passes each parameter unchanged, in order, without defaults or keyword arguments.
+The check skips callbacks, exported functions, and functions without known callers.
+Keep a factory when it hides a construction decision or provides an extension point.
+
+## duplicate-policy
+
+Functions in different modules return the same Boolean expression over at least two parameters.
+The expression must contain two comparisons and a number or string. Calls, attributes, and globals disqualify it.
+The check compares parameters by position. The report uses `p0` for the first parameter and `p1` for the second.
+Share one predicate only when both decisions must change together.
+
 ## repeated-operation
 
 Two client modules call the same two methods on one receiver. This experimental rule is off by default.

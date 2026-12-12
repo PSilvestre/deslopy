@@ -38,8 +38,8 @@ pub(super) struct Found<'db> {
 }
 
 impl Found<'_> {
-    pub(super) fn new(experiments: crate::model::Experiments) -> Self {
-        Self { seen: Seen::new(experiments), ..Self::default() }
+    pub(super) fn new(checks: crate::model::Checks) -> Self {
+        Self { seen: Seen::new(checks), ..Self::default() }
     }
 
     pub(super) fn mark_setup(&self, items: &mut [Item]) {
@@ -184,7 +184,7 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'a, '_, '_> {
                     }
                     _ => resolver.class_of(x),
                 };
-                self.found.seen.probe(call, class, place, resolver);
+                self.found.seen.probe((call, self.parents.last()), class, place, resolver);
             }
             Expr::StringLiteral(string) => {
                 self.found.seen.outside_use(string.value.to_str());

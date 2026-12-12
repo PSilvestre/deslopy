@@ -4,6 +4,7 @@ mod adapter;
 mod dataclass_copy;
 mod factory;
 mod handlers;
+mod policy;
 mod properties;
 mod state_scope;
 mod traversal;
@@ -13,25 +14,27 @@ use std::collections::{BTreeMap, BTreeSet};
 use ruff_python_ast::{Expr, ExprCall, Stmt, StmtFunctionDef};
 
 use super::Resolver;
-use crate::model::{Experiments, FileId, Finding, Item, ItemId, Model, Smell};
+use crate::model::{Checks, FileId, Finding, Item, ItemId, Model, Smell};
 
 use crate::model::from_python::Origin;
 
 pub(in crate::model::from_python) type Check =
     fn(&[Stmt], &Resolver<'_, '_>, &Origin) -> Vec<Finding>;
 
-pub(in crate::model::from_python) fn field_checks(experiments: &Experiments) -> Vec<Check> {
+pub(in crate::model::from_python) fn field_checks(checks: &Checks) -> Vec<Check> {
     [
         (Smell::DataclassCopy, dataclass_copy::find as Check),
+        (Smell::RedundantModel, dataclass_copy::conversions),
         (Smell::RepeatedProperty, properties::find),
     ]
     .into_iter()
-    .filter_map(|(smell, check)| experiments.contains(&smell).then_some(check))
+    .filter_map(|(smell, check)| checks.contains(&smell).then_some(check))
     .collect()
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Pattern {
+    Policy(String),
     Walk(ItemId, String),
     State(ItemId, String),
     Chain(Vec<(ItemId, Vec<usize>)>),
@@ -52,7 +55,7 @@ pub(super) struct Patterns(BTreeMap<Pattern, BTreeMap<ItemId, Site>>);
 impl Patterns {
     pub(super) fn read(
         &mut self,
-        rules: &Experiments,
+        rules: &Checks,
         function: &StmtFunctionDef,
         (item, items): (ItemId, &[Item]),
         file: FileId,
@@ -69,6 +72,13 @@ impl Patterns {
                     role,
                 });
             };
+            if index == 0
+                && rules.contains(&Smell::DuplicatePolicy)
+                && items[item.index()].parent.is_none()
+                && let Some(expression) = policy::predicate(function)
+            {
+                record(Pattern::Policy(expression), String::new());
+            }
             if rules.contains(&Smell::RepeatedStateScope)
                 && let Some(class) = items[item.index()].parent
                 && let Some(scope) = state_scope::scope(function, &function.body[index..])
@@ -109,6 +119,14 @@ impl Patterns {
                     return None;
                 }
                 let (smell, detail) = match pattern {
+                    Pattern::Policy(expression) => {
+                        let mut modules = sites.keys().map(|id| model.items[id.index()].owner);
+                        let first = modules.next()?;
+                        if modules.all(|m| m == first) {
+                            return None;
+                        }
+                        (Smell::DuplicatePolicy, format!("repeat the decision `{expression}`"))
+                    }
                     Pattern::Walk(class, walk) => (
                         Smell::RepeatedTraversal,
                         format!("walk the children of `{}` with `{walk}`", model.qualified(class)),

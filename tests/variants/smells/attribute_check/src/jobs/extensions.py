@@ -40,3 +40,8 @@ class Transport:
 class Buffered(Transport):
     def flush(self):
         print("sent")
+
+
+def notify(transport: Transport):
+    if hasattr(transport, "notify"):
+        transport.notify()

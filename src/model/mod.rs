@@ -20,7 +20,7 @@ pub(crate) fn root(start: &Path) -> Result<PathBuf, Error> {
     root.map(Path::to_path_buf).ok_or_else(missing)
 }
 
-pub(crate) type Experiments = std::collections::BTreeSet<Smell>;
+pub(crate) type Checks = std::collections::BTreeSet<Smell>;
 
 /// The model of the project at `root`, whose `pyproject.toml` is `project`,
 /// with the Python environment that `python` names, if it names one, for a
@@ -30,9 +30,9 @@ pub(crate) fn build(
     project: &toml::Table,
     python: Option<&Path>,
     scope: Option<&str>,
-    experiments: Experiments,
+    checks: Checks,
 ) -> Result<Model, Error> {
-    from_python::build(root, project, python, scope, experiments)
+    from_python::build(root, project, python, scope, checks)
 }
 
 /// The README that GitHub shows: the first of `.github/`, the root and `docs/` that has one.

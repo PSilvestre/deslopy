@@ -153,7 +153,7 @@ fn sarif_output_describes_every_lint() {
     assert_eq!(value["version"], "2.1.0");
     let driver = &value["runs"][0]["tool"]["driver"];
     assert_eq!(driver["name"], TOOL);
-    assert_eq!(driver["rules"].as_array().unwrap().len(), 35);
+    assert_eq!(driver["rules"].as_array().unwrap().len(), 40);
     assert_eq!(value["runs"][0]["results"], serde_json::json!([]));
 }
 
@@ -667,6 +667,7 @@ fn a_parameter_that_lets_in_none_that_no_call_passes_is_over_validation() {
         [
             "lone-interface jobs.sink.Sink",
             "over-validation jobs.boundaries._square: n is None",
+            "over-validation jobs.boundaries.webhook: local is None",
             "over-validation jobs.checks.scale: isinstance(size, int)",
             "over-validation jobs.cleanup.use: size is not None",
             "over-validation jobs.public.Service._save(count)",
@@ -1762,4 +1763,79 @@ fn field_groups_keep_individual_keys_and_baseline_entries() {
     assert!(!remaining.stdout.contains("fields of"));
     assert!(remaining.stdout.contains("`Block.outputs` is known outside"));
     assert!(remaining.stdout.contains("1 error; 1 in the baseline"));
+}
+
+const ABSTRACTIONS: [&str; 5] = [
+    "pass-through-layer",
+    "speculative-generality",
+    "redundant-model",
+    "unnecessary-factory",
+    "duplicate-policy",
+];
+
+#[test]
+fn abstraction_checks_warn_by_default_and_can_be_disabled_independently() {
+    let root = project("abstractions", None, "abstraction-levels");
+    assert_eq!(run(&root, &["--json"]).code, Some(0));
+    let defaults = chosen_findings(&root, &ABSTRACTIONS);
+    assert_eq!(defaults.len(), ABSTRACTIONS.len(), "{defaults:?}");
+    for (rule, detail) in ABSTRACTIONS.into_iter().zip([
+        "gateway",
+        "checkout._format(mode)",
+        "orders.convert Order -> Ticket",
+        "checkout._create",
+        "p0 >= 8 and p1 > 20",
+    ]) {
+        let hit = defaults.iter().find(|hit| hit["lint"] == rule).unwrap();
+        assert_eq!(hit["level"], "warning");
+        assert!(hit["key"].as_str().unwrap().contains(detail), "{hit:?}");
+        std::fs::write(
+            root.join("pyproject.toml"),
+            format!("[tool.deslopy.lints]\n{rule} = 'off'\n"),
+        )
+        .unwrap();
+        let hits = chosen_findings(&root, &ABSTRACTIONS);
+        assert_eq!(hits.len(), defaults.len() - 1);
+        assert!(hits.iter().all(|hit| hit["lint"] != rule));
+    }
+    std::fs::write(
+        root.join("pyproject.toml"),
+        "[tool.deslopy.lints]\nduplicate-policy = 'error'\n",
+    )
+    .unwrap();
+    assert_eq!(run(&root, &["--json"]).code, Some(1));
+}
+
+#[test]
+fn abstractions_that_change_the_result_or_support_another_choice_stay_quiet() {
+    let root = project("abstractions", None, "abstraction-controls");
+    for (file, old, new) in [
+        ("orders", "cost=order.cost", "cost=order.cost + 1"),
+        ("gateway", "orders.total(order)", "round(orders.total(order))"),
+        ("checkout", "units, cost):", "units, cost=1):"),
+        ("checkout", "mode=\"short\"", "mode=\"long\""),
+        ("checkout", "amount > 20", "amount >= 20"),
+    ] {
+        let path = root.join(format!("{file}.py"));
+        let code = std::fs::read_to_string(&path).unwrap();
+        assert!(code.contains(old));
+        std::fs::write(path, code.replace(old, new)).unwrap();
+    }
+    let hits = chosen_findings(&root, &ABSTRACTIONS);
+    assert!(hits.is_empty(), "{hits:?}");
+}
+
+#[test]
+fn callbacks_and_public_interfaces_can_have_unseen_callers() {
+    let root = project("abstractions", None, "abstraction-api");
+    let rules = ["pass-through-layer", "unnecessary-factory", "speculative-generality"];
+    for (file, code) in
+        [("checkout", "callbacks = [_create, _format]"), ("gateway", "__all__ = ['price', 'name']")]
+    {
+        let path = root.join(format!("{file}.py"));
+        let original = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(path, format!("{original}\n{code}\n")).unwrap();
+    }
+    let hits = chosen_findings(&root, &rules);
+    assert!(hits.is_empty(), "{hits:?}");
 }
