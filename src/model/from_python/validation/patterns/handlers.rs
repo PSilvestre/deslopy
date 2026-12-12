@@ -40,7 +40,7 @@ fn handler(
     resolver: &Resolver<'_, '_>,
 ) -> Option<(ItemId, Vec<usize>)> {
     let callee = name(&call.func)?;
-    let [id] = resolver.items(&call.func)[..] else { return None };
+    let id = resolver.single(&call.func)?;
     if items[id.index()].kind != ItemKind::Function
         || params.contains(&callee)
         || !call.arguments.keywords.is_empty()

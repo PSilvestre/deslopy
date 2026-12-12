@@ -145,6 +145,11 @@ impl<'a, 'db> Resolver<'a, 'db> {
         self.found(definitions)
     }
 
+    pub(super) fn single(&self, expr: &Expr) -> Option<ItemId> {
+        let [id] = self.items(expr)[..] else { return None };
+        Some(id)
+    }
+
     fn bindings(&self, name: &ruff_python_ast::ExprName) -> Vec<ResolvedDefinition<'db>> {
         definitions_for_name(
             self.model,

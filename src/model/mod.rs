@@ -214,53 +214,7 @@ pub(crate) struct Finding {
     pub kinds: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Smell {
-    /// Code kept only for old callers.
-    CompatShim,
-    /// A parameter that lets in `None`, which no call passes.
-    OverValidation,
-    /// A check whose answer the types give.
-    DecidedCheck,
-    /// A check of whether a class of the project has an attribute, which its type says.
-    AttributeCheck,
-    /// A guard against the failed import of a module that the project always has.
-    ImportGuard,
-    /// A comment a reader cannot use.
-    CommentNoise,
-    /// An abstract class with one implementation.
-    LoneInterface,
-    /// A class that makes its callers call its methods in an order.
-    TemporalInterface,
-    /// A parameter that a function branches on, which each call writes as a literal.
-    LiteralFlag,
-    /// A parameter that functions in a row hand on, and none of them uses.
-    PassThrough,
-    /// A class whose `__init__` sets up more attributes than a reader can follow.
-    WideClass,
-    /// Subclasses of one class told apart with `isinstance` in several functions.
-    TypeSwitch,
-    /// The members of one enum switched on in several functions.
-    MemberSwitch,
-    /// Switches over the same strings in several functions.
-    StringSwitch,
-    /// Overrides in sibling classes that repeat the same statements.
-    CopiedOverride,
-    /// Two classes whose subclasses come in pairs, one in each for each kind.
-    ParallelHierarchy,
-    /// A test that waits for real time to pass, or reads the real clock.
-    TimeInTest,
-    RepeatedOperation,
-    DataClump,
-    UnusedReturn,
-    RepeatedTraversal,
-    RepeatedAdapter,
-    ConstructorFamily,
-    DataclassCopy,
-    RepeatedStateScope,
-    RepeatedProperty,
-    RepeatedHandlerChain,
-}
+pub(crate) use crate::rules::Smell;
 
 /// A function that adds nothing of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]

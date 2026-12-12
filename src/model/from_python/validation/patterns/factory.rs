@@ -19,7 +19,7 @@ pub(super) fn switch(
     let mut kinds = BTreeSet::new();
     let mut choice = None;
     for (subject, value, body) in arms(stmt)? {
-        let [selector] = resolver.items(subject)[..] else { return None };
+        let selector = resolver.single(subject)?;
         if !matches!(items[selector.index()].kind, ItemKind::Field | ItemKind::Constant) {
             return None;
         }

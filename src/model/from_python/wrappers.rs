@@ -124,7 +124,7 @@ fn forwarder(
                     return None;
                 }
                 for attribute in path {
-                    let [field] = resolver.items(attribute)[..] else { return None };
+                    let field = resolver.single(attribute)?;
                     (items[field.index()].kind == ItemKind::Field).then_some(())?;
                     fields.push(field);
                 }
@@ -137,7 +137,7 @@ fn forwarder(
     passed.sort_unstable();
     let mut expected = parameters.to_vec();
     expected.sort_unstable();
-    let [target] = resolver.items(&call.func)[..] else { return None };
+    let target = resolver.single(&call.func)?;
     let forwards = passed == expected && target != itself;
     (forwards && items[target.index()].kind == ItemKind::Function).then_some(Candidate::Forwarder {
         target,
@@ -191,7 +191,7 @@ fn accessor(
     let own = |expr: &Expr| -> Option<ItemId> {
         let attribute = expr.as_attribute_expr()?;
         attribute.value.as_name_expr().filter(|name| name.id == receiver)?;
-        let [field] = resolver.items(expr)[..] else { return None };
+        let field = resolver.single(expr)?;
         let field_item = &items[field.index()];
         (field_item.kind == ItemKind::Field && field_item.parent == Some(class)).then_some(field)
     };

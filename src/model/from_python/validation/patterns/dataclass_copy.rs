@@ -94,7 +94,7 @@ fn changed<'a>(
     let saved = target.as_name_expr()?.id.as_str();
     let first = first.value.as_call_expr()?;
     let second = second.value.as_ref()?.as_call_expr()?;
-    let [id] = resolver.items(&first.func)[..] else { return None };
+    let id = resolver.single(&first.func)?;
     let (class, fields) = classes.get(&id)?;
     if resolver.items(&second.func) != [id] || fields.len() < 3 {
         return None;

@@ -20,7 +20,26 @@ impl Level {
 }
 
 macro_rules! rules {
-    ($($rule:ident, $name:literal, $level:ident, $description:literal;)*) => {
+    ($($rule:ident, $name:literal, $level:ident, $description:literal
+        $(=> $kind:ident, $places:literal, $help:literal)*
+        $(experiment $extra:ident, $also:literal, $hint:literal)?;
+    )*) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        pub(crate) enum Smell { $($($kind,)* $($extra,)?)* }
+
+        impl Smell {
+            pub(crate) const EXPERIMENTS: &'static [Self] = &[$($(Self::$extra,)?)*];
+
+            pub(crate) fn report(self) -> (Lint, &'static str, &'static str) {
+                match self {
+                    $(
+                        $(Self::$kind => (Lint::$rule, $places, $help),)*
+                        $(Self::$extra => (Lint::$rule, $also, $hint),)?
+                    )*
+                }
+            }
+        }
+
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
         pub(crate) enum Lint { $($rule,)* }
 
@@ -54,29 +73,56 @@ rules! {
     ShallowModule, "shallow-module", Error, "A module exposes too much of its interface relative to what it hides";
     WideDirectory, "wide-directory", Error, "A directory holds too many files and subdirectories";
     LongFile, "long-file", Error, "A source file exceeds the maximum line count";
-    CompatShim, "compat-shim", Error, "Code is kept only for old callers";
-    OverValidation, "over-validation", Error, "A function checks for a value that no caller passes";
-    CommentNoise, "comment-noise", Error, "A comment points elsewhere, keeps history or repeats its code";
-    LoneInterface, "lone-interface", Warn, "An interface has one implementation";
-    TemporalInterface, "temporal-interface", Error, "A class makes its callers call its methods in an order";
-    LiteralFlag, "literal-flag", Error, "A function branches on a boolean that each call writes as a literal";
-    PassThroughParameter, "pass-through-parameter", Warn, "Functions in a row hand a parameter on, and none of them uses it";
-    WideClass, "wide-class", Error, "A class sets up more attributes than a reader can follow";
-    RepeatedSwitch, "repeated-switch", Warn, "Several functions switch on the same kinds";
-    CopiedOverride, "copied-override", Warn, "Sibling classes repeat the same statements in an override";
-    ParallelHierarchy, "parallel-hierarchy", Warn, "The subclasses of two classes come in pairs";
+    CompatShim, "compat-shim", Error, "Code is kept only for old callers"
+        => CompatShim, "also at", "move its callers to what replaces it, then remove it";
+    OverValidation, "over-validation", Error, "A function checks for a value that no caller passes"
+        => OverValidation, "its calls are at", "take None out of its type, and remove the checks for None"
+        => DecidedCheck, "the same check is at", "the type and the check disagree: if the type is right, remove the check; if a value can break the type, fix the type, or check the value once where it enters the project and give it a type that says so"
+        => AttributeCheck, "also at", "let the classes say it: an attribute in the class, or a method they override"
+        => ImportGuard, "also at", "import it without the guard, and remove the code for its absence";
+    CommentNoise, "comment-noise", Error, "A comment points elsewhere, keeps history or repeats its code"
+        => CommentNoise, "also at", "say in words what the code means, or why it is so";
+    LoneInterface, "lone-interface", Warn, "An interface has one implementation"
+        => LoneInterface, "its implementation is at", "use the implementation in its place until a second one comes";
+    TemporalInterface, "temporal-interface", Error, "A class makes its callers call its methods in an order"
+        => TemporalInterface, "also at", "set it in `__init__`, or let one method do the steps in order";
+    LiteralFlag, "literal-flag", Error, "A function branches on a boolean that each call writes as a literal"
+        => LiteralFlag, "the calls that set it are at", "give each value its own function, or remove the branch that no call takes";
+    PassThroughParameter, "pass-through-parameter", Warn, "Functions in a row hand a parameter on, and none of them uses it"
+        => PassThrough, "it is handed on at", "let the function that uses it get it another way: from an object that it already has, or from one context object that the chain hands on in place of many values";
+    WideClass, "wide-class", Error, "A class sets up more attributes than a reader can follow"
+        => WideClass, "also at", "give each group of attributes that go together a class of its own";
+    RepeatedSwitch, "repeated-switch", Warn, "Several functions switch on the same kinds"
+        => TypeSwitch, "the others are at", "if the switches grow faster than the kinds, keep the functions and end each switch with `assert_never`, so that a type checker finds each switch that a new kind misses; if the kinds grow faster, give the base class a method for each switch, and let each subclass override it (the history tells which grows)"
+        => MemberSwitch, "the others are at", "if the switches grow faster than the kinds, end each switch with `assert_never`; if the kinds grow faster, give each kind a class with a method for each switch (State or Strategy) (the history tells which grows)"
+        => StringSwitch, "the others are at", "if the switches grow faster than the kinds, make the kinds an enum and end each switch with `assert_never`; if the kinds grow faster, give each kind a class with a method for each switch (State or Strategy) (the history tells which grows)";
+    CopiedOverride, "copied-override", Warn, "Sibling classes repeat the same statements in an override"
+        => CopiedOverride, "the others are at", "move the shared statements into the base class, and let each subclass override only the step that differs (Template Method)";
+    ParallelHierarchy, "parallel-hierarchy", Warn, "The subclasses of two classes come in pairs"
+        => ParallelHierarchy, "the other classes are at", "merge each pair into one class, or let each class of one hierarchy hold one of the other as a part (Bridge)";
     WallOfText, "wall-of-text", Warn, "Text in the README, a comment or a docstring that a reader cannot scan";
-    TimeInTest, "time-in-test", Error, "A test waits for real time to pass, or reads the real clock";
-    RepeatedOperation, "repeated-operation", Off, "Independent clients repeat an operation on the same type";
-    DataClump, "data-clump", Off, "Several parameters travel together through multiple calls";
-    UnusedReturn, "unused-return-value", Off, "All known production calls discard a private function’s result";
-    RepeatedTraversal, "repeated-traversal", Off, "Methods repeat the same traversal of their children";
-    RepeatedAdapter, "repeated-adapter", Off, "Functions repeat a capability check and its fallback";
-    ConstructorFamily, "constructor-family", Off, "Separate switches choose matching families of constructors";
-    DataclassCopy, "dataclass-copy", Off, "A second constructor changes one dataclass field";
-    RepeatedStateScope, "repeated-state-scope", Off, "Methods save and restore the same temporary state";
-    RepeatedProperty, "repeated-property", Off, "Properties repeat the same mapping access";
-    RepeatedHandlerChain, "repeated-handler-chain", Off, "Functions repeat the same ordered handlers";
+    TimeInTest, "time-in-test", Error, "A test waits for real time to pass, or reads the real clock"
+        => TimeInTest, "it uses the clock at", "let the code tell the test its timing: give it something to wait on that says the work is done, or a clock that the test sets";
+    RepeatedOperation, "repeated-operation", Off, "Independent clients repeat an operation on the same type"
+        experiment RepeatedOperation, "the other clients are at", "give the receiver one method for the shared operation";
+    DataClump, "data-clump", Off, "Several parameters travel together through multiple calls"
+        experiment DataClump, "the values travel through", "consider one value object for the group if the values describe one concept";
+    UnusedReturn, "unused-return-value", Off, "All known production calls discard a private function’s result"
+        experiment UnusedReturn, "the calls are at", "check whether callers missed the result, or simplify the return while preserving side effects";
+    RepeatedTraversal, "repeated-traversal", Off, "Methods repeat the same traversal of their children"
+        experiment RepeatedTraversal, "the other sites are at", "share an iterator that yields each node before it reads its children";
+    RepeatedAdapter, "repeated-adapter", Off, "Functions repeat a capability check and its fallback"
+        experiment RepeatedAdapter, "the other sites are at", "share the translation in one function, preserving its error handling";
+    ConstructorFamily, "constructor-family", Off, "Separate switches choose matching families of constructors"
+        experiment ConstructorFamily, "the other sites are at", "select the constructors together and pass each caller the constructor it needs";
+    DataclassCopy, "dataclass-copy", Off, "A second constructor changes one dataclass field"
+        experiment DataclassCopy, "also at", "consider dataclasses.replace for the changed field";
+    RepeatedStateScope, "repeated-state-scope", Off, "Methods save and restore the same temporary state"
+        experiment RepeatedStateScope, "also at", "share a context manager that restores the saved value on every exit";
+    RepeatedProperty, "repeated-property", Off, "Properties repeat the same mapping access"
+        experiment RepeatedProperty, "also at", "consider a shared descriptor that preserves field types and documentation";
+    RepeatedHandlerChain, "repeated-handler-chain", Off, "Functions repeat the same ordered handlers"
+        experiment RepeatedHandlerChain, "also at", "share the ordered calls and stop at the first result other than None";
     EmptyClaim, "empty-claim", Off, "The README makes a promotional claim without supporting detail";
     RepeatedPitch, "repeated-pitch", Off, "The README repeats a description across sections";
     SectionBloat, "section-bloat", Off, "Several short README sections could form one list";

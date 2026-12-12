@@ -1,57 +1,12 @@
-//! What the calls of the project pass to its functions, and what its checks
-//! ask.
-//!
-//! `over-validation`: checks of what the types say.
-//!
-//! A parameter that lets in `None`, which no call passes: the `| None` and
-//! each check for `None` guard against nothing. Only a function whose every
-//! call the project shows counts: not one that the code hands around, that a
-//! decorator wraps, or that a method of the same name may stand in for: in a
-//! base class, a subclass, a class outside the project, or a `Protocol`. A constructor's
-//! calls are its class's. A package's interface, what its `__init__` imports,
-//! has callers outside the project.
-//!
-//! A result that lets in `None`, which no `return` gives: each caller's check
-//! for `None` guards against nothing. The same functions count. A body that
-//! can run off its end returns `None`, and a generator's result is no value.
-//!
-//! A check whose answer the types give: a comparison, or a call of
-//! `isinstance`, `issubclass` or `callable`, that ty finds always true or
-//! always false. A check of a constant, as `MODE == "fast"`, switches on
-//! configuration, and does not count. Nor does a check in the package's
-//! interface, where callers outside the project can pass any value, a check
-//! of a parameter that lets in `None`, whose type is at fault, or one in code
-//! that ty finds never runs.
-//!
-//! `hasattr(x, "a")` and `getattr(x, "a", default)` on an instance of a class
-//! of the project, or on the class: the class says whether it has `a`. Not
-//! counted: a class that makes attributes (`__getattr__`), one with a base
-//! outside the project, which may give it any attribute, and a `Protocol`,
-//! which classes of any attributes can be.
-//!
-//! `literal-flag`: a parameter with a default of `True` or `False` that the
-//! function branches on, and that each call writes as `True` or `False` or
-//! leaves at its default. Each call picks one of two functions when it is
-//! written, and a value that no call picks keeps a branch that never runs.
-//! The functions that count are those of `None` parameters.
-//!
-//! `pass-through-parameter`: a parameter that functions hand on, one to the
-//! next, and none of them uses: its one use is an argument of one call of the
-//! project, whose function is known. A function that hands it to more calls
-//! works with it. Each of them must know of a value that
-//! only the last one needs (Ousterhout's pass-through variable). A forwarder
-//! adds nothing, so a chain goes through it without counting it. A chain ends
-//! at a constructor, which hands values to the parts it makes, and at a
-//! function whose signature it does not choose: one that the code hands
-//! around, or that a method of the same name may stand in for. A chain in one
-//! module is the module's own: it counts when it reaches another module.
+//! Collect signatures and calls before deciding which interfaces the project controls.
+//! Calls through unknown receivers, protocols and callbacks can hide other arguments.
+//! The same evidence supports checks of types, flags, results and parameter chains.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor};
 use ruff_python_ast::{
-    AnyNodeRef, CmpOp, Comprehension, Expr, ExprCall, ExprContext, ParameterWithDefault, Stmt,
-    StmtFunctionDef, UnaryOp,
+    AnyNodeRef, CmpOp, Comprehension, Expr, ExprCall, ExprContext, Stmt, StmtFunctionDef, UnaryOp,
 };
 use ruff_text_size::{Ranged, TextSize};
 
@@ -204,63 +159,73 @@ impl Seen {
         }
         let parameters = &function.parameters;
         let positional = parameters.posonlyargs.len() + parameters.args.len();
-        let all: Vec<_> = (parameters.iter_non_variadic_params().enumerate())
-            .map(|(at, parameter)| (parameter, (at < positional).then_some(at)))
-            .collect();
-        let described = |(parameter, at): &(&ParameterWithDefault, Option<usize>)| Parameter {
-            name: parameter.parameter.name.to_string(),
-            at: *at,
-            line: resolver.line(parameter),
-            quote: resolver.quote(parameter),
-        };
-        let optional = all.iter().filter(|(parameter, _)| {
-            parameter.default.as_deref().is_some_and(Expr::is_none_literal_expr)
-                || parameter
+        let clumps = self.experiments.contains(&Smell::DataClump);
+        let (mut passed, used) = handed_on(function, clumps.then_some(resolver));
+        let branches = branched(function);
+        let mut optional = Vec::new();
+        let mut flags = Vec::new();
+        let mut names = Vec::new();
+        let mut handed = Vec::new();
+        // Only data clumps count the first parameter after the receiver.
+        let mut skip = usize::from(!clumps);
+        for (index, param) in parameters.iter_non_variadic_params().enumerate() {
+            let name = param.parameter.name.as_str();
+            let at = (index < positional).then_some(index);
+            let describe = || Parameter {
+                name: name.to_owned(),
+                at,
+                line: resolver.line(param),
+                quote: resolver.quote(param),
+            };
+            names.push((name.to_owned(), at));
+            if param.default.as_deref().is_some_and(Expr::is_none_literal_expr)
+                || param
                     .parameter
                     .annotation
                     .as_deref()
                     .is_some_and(|ty| resolver.optional_annotation(ty))
-        });
-        let branched = branched(function);
-        let flags = all.iter().filter_map(|one| {
-            let default = one.0.default.as_deref()?.as_boolean_literal_expr()?.value;
-            branched.contains(one.0.parameter.name.as_str()).then(|| (described(one), default))
-        });
-        let (optional, flags) = (optional.map(described).collect(), flags.collect());
-        let names = (all.iter())
-            .map(|(parameter, at)| (parameter.parameter.name.to_string(), *at))
+            {
+                optional.push(describe());
+            }
+            if branches.contains(name)
+                && let Some(default) =
+                    param.default.as_deref().and_then(Expr::as_boolean_literal_expr)
+            {
+                flags.push((describe(), default.value));
+            }
+            if index == 0 && matches!(name, "self" | "cls") {
+                skip += 1;
+            }
+            if index >= skip
+                && let Some(slot) = passed.remove(name)
+            {
+                handed.push((describe(), slot));
+            }
+        }
+        let consumed = used
+            .into_iter()
+            .filter(|(_, read)| clumps && *read)
+            .map(|(name, _)| name.to_owned())
             .collect();
-        let (mut passed, used) =
-            handed_on(function, self.experiments.contains(&Smell::DataClump).then_some(resolver));
-        // What the function works on: its first parameter, after `self` or `cls`.
-        let receiver = all
-            .first()
-            .is_some_and(|(first, _)| matches!(first.parameter.name.as_str(), "self" | "cls"));
-        let handed = (all.iter().skip(
-            usize::from(!self.experiments.contains(&Smell::DataClump)) + usize::from(receiver),
-        ))
-        .filter_map(|one| Some((described(one), passed.remove(one.0.parameter.name.as_str())?)))
-        .collect();
-        // A bare `-> None` lets in nothing else.
-        let result = (function.returns.as_deref())
-            .filter(|returns| resolver.optional_annotation(returns))
-            .and_then(|returns| {
-                let (line, quote) = (resolver.line(returns), resolver.quote(returns));
-                let parameter = Parameter { name: "return".to_owned(), at: None, line, quote };
-                Some((parameter, resolver.non_none_returns(function)?))
-            });
-        let consumed = if self.experiments.contains(&Smell::DataClump) {
-            used.into_iter().filter(|(_, read)| *read).map(|(name, _)| name.to_owned()).collect()
-        } else {
-            HashSet::new()
-        };
-        let private = function.name.starts_with('_') && !function.name.ends_with("__");
-        let private_result = (self.experiments.contains(&Smell::UnusedReturn)
-            && private
+        let annotation = function.returns.as_deref().filter(|ty| resolver.optional_annotation(ty));
+        let private = self.experiments.contains(&Smell::UnusedReturn)
+            && function.name.starts_with('_')
+            && !function.name.ends_with("__")
             && !function.is_async
-            && function.decorator_list.is_empty()
-            && resolver.non_none_returns(function).is_some())
-        .then(|| Parameter {
+            && function.decorator_list.is_empty();
+        let returns = (private || annotation.is_some())
+            .then(|| resolver.non_none_returns(function))
+            .flatten();
+        let result = annotation.zip(returns).map(|(ty, count)| {
+            let parameter = Parameter {
+                name: "return".to_owned(),
+                at: None,
+                line: resolver.line(ty),
+                quote: resolver.quote(ty),
+            };
+            (parameter, count)
+        });
+        let private_result = (private && returns.is_some()).then(|| Parameter {
             name: "return".to_owned(),
             at: None,
             line: resolver.line(&function.name),
@@ -658,7 +623,7 @@ impl Seen {
             if fixed.contains(&function) || self.exported(model, function) {
                 continue;
             }
-            let qualified = format!("{}.{}", model.tree.display(signature.module), item.name);
+            let qualified = model.qualified(function);
             if let Some(result) = &signature.private_result
                 && model.complete
                 && !self.outside_uses.contains(bare(&item.name))
