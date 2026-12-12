@@ -123,7 +123,7 @@ pub(crate) fn build(
     model.references = found.references;
     model.wrappers = wrappers::settle(found.candidates, &functions);
     let subclasses = inherit::below(&model.bases);
-    found.seen.test_targets(&model, &subclasses);
+    found.seen.public_targets(&model, &subclasses);
     for &(file, id, node) in &tests {
         let origin = Origin { name: model.tree.display(node), node, file: id };
         let parsed = db.parsed(file);

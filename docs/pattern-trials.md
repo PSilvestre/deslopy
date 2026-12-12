@@ -541,3 +541,45 @@ One warning identified a wrapper that only tests called. Production code called 
 The rule skipped a dynamic command handler in mypy after deslopy traced lookups through `self.__class__`.
 Default diagnostics stayed the same. Separate scans of Click, Flask and pytest with tests produced no warnings from this rule.
 Keep it off by default. A package can ship test utilities that other projects use.
+
+### Seven checks on 12 fresh projects
+
+Keep all seven checks opt-in. Three of 12 warnings (25%) identified a clear cleanup.
+Seven concerned compatibility or documented APIs. Two need a maintainer's decision.
+This is a manual estimate of useful warnings. Seven warnings came from one project.
+
+| Check | Warnings | Clear cleanups | Review |
+| --- | ---: | ---: | --- |
+| `unreachable-subsystem` | 1 | 1 | HTTPie has no callers outside a pair of help functions. |
+| `deletion-candidate` | 3 | 1 | Trio marks one helper unused. MkDocs retains two deprecated functions. |
+| `test-only-function` | 3 | 1 | Trio explicitly identifies a test helper. Two other functions need review. |
+| `test-only-method` | 5 | 0 | MkDocs documents both classes for plugin authors. |
+| `unused-public-method` | 0 | — | No estimate |
+| `collapsible-abstraction` | 0 | — | No estimate |
+| `forwarding-chain` | 0 | — | No estimate |
+
+Count a warning when the source supports removal or a move to tests.
+Count each group once. Check references, exports, tests and documentation before deciding.
+
+- HTTPie's `to_help_message` calls `unpack_argument`. No other code mentions either name. Together they span 119 definition lines.
+- Trio marks `_localhost_ip_for` unused. Its `get_pending_signal_count` docstring identifies a test helper.
+- Trio tests its internal `deprecated_alias` utility. Typer tests the `raw_terminal` wrapper in its copy of Click.
+  Neither project makes it clear whether to keep these utilities for future use.
+- MkDocs deprecates `_sort_files` and `_filter_paths`. The default `compat-shim` check already reports both.
+- The [MkDocs plugin API](https://github.com/mkdocs/mkdocs/blob/2862536793b3c67d9d83c33e0dd6d50a791928f8/docs/dev-guide/api.md)
+  includes `File.url_relative_to` and four `Files` methods.
+  Plugins can call `static_pages`, `media_files`, `javascript_files` and `css_files` outside the repository.
+
+I selected the projects before scanning. Each copy included Python sources, tests, stubs and project entry points.
+I skipped symlinks and disabled history. The scans covered 1,769 Python files and one stub.
+I ran the defaults, then set each check to `warn` alone and all seven together.
+All 108 scans completed. Each warning matched its individual run. Default diagnostics stayed the same.
+
+| GitHub project | Revision | GitHub project | Revision |
+| --- | --- | --- | --- |
+| agronholm/anyio | [`ab0a88f80`](https://github.com/agronholm/anyio/tree/ab0a88f80c7cb4c0e55b7c30ecb8f998b16f3f75) | pallets/itsdangerous | [`672971d66`](https://github.com/pallets/itsdangerous/tree/672971d66a2ef9f85151e53283113f33d642dabd) |
+| encode/httpx | [`e347fb5e9`](https://github.com/encode/httpx/tree/e347fb5e93b91f7cf63a575f595f33db8d90fe20) | pypa/build | [`acd4701f6`](https://github.com/pypa/build/tree/acd4701f6321b91023ed912f3719124413e0c376) |
+| fastapi/typer | [`2af372f77`](https://github.com/fastapi/typer/tree/2af372f774cbd108a2c00a2511701beaa8101325) | pypa/pipx | [`cb46d6d8f`](https://github.com/pypa/pipx/tree/cb46d6d8f723da3457eac4b7e572b91d689ba338) |
+| httpie/cli | [`5b604c37c`](https://github.com/httpie/cli/tree/5b604c37c6c67e18e7c3e9aee6c88a8c22b98345) | pypa/virtualenv | [`5362e107a`](https://github.com/pypa/virtualenv/tree/5362e107aef1e448cbb571badc23d8ceb7fe3632) |
+| Kludex/uvicorn | [`f2f65902f`](https://github.com/Kludex/uvicorn/tree/f2f65902f0b8780bb9e404fb1998a47bc47c64c8) | pypa/wheel | [`f5ccd6db7`](https://github.com/pypa/wheel/tree/f5ccd6db79dd9f1de9497ddb72bc022583a5c51c) |
+| mkdocs/mkdocs | [`286253679`](https://github.com/mkdocs/mkdocs/tree/2862536793b3c67d9d83c33e0dd6d50a791928f8) | python-trio/trio | [`057924cee`](https://github.com/python-trio/trio/tree/057924cee1e93bab18d2a1fb0ccb635d77611633) |

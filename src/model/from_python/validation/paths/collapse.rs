@@ -2,7 +2,9 @@
 
 use ruff_python_ast::{ExprCall, StmtClassDef, helpers::body_without_leading_docstring};
 
-use super::{FileId, Finding, HashMap, HashSet, ItemId, Model, Resolver, Seen, Smell, delegation};
+use super::{
+    BTreeSet, FileId, Finding, HashMap, HashSet, ItemId, Model, Resolver, Seen, Smell, delegation,
+};
 use crate::model::from_python::interfaces::Class;
 
 #[derive(Default)]
@@ -52,7 +54,7 @@ impl Seen {
     pub(super) fn collapsible(
         &self,
         model: &Model,
-        candidates: &HashSet<ItemId>,
+        candidates: &BTreeSet<ItemId>,
         fixed: &HashSet<ItemId>,
     ) -> Vec<Finding> {
         let layers = &self.paths.collapse;

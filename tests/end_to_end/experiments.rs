@@ -914,3 +914,59 @@ fn test_only_methods_protect_production_references_and_public_contracts() {
     fs::write(pkg.join("__init__.py"), "from .api import Store\n").unwrap();
     assert_eq!(chosen_findings(&root, &TEST_METHOD), [] as [serde_json::Value; 0]);
 }
+
+#[test]
+fn enabling_all_seven_path_checks_preserves_each_warning() {
+    let root = project("paths", None, "combined-paths");
+    let app = root.join("app");
+    fs::create_dir(&app).unwrap();
+    fs::write(app.join("__init__.py"), "").unwrap();
+    fs::write(
+        app.join("core.py"),
+        r#"
+def retired(): return helper()
+def helper(): return 3
+if __name__ == "__main__": print("ready")
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("catalog.py"),
+        "
+class Catalog:
+    def read(self): return []
+    def write(self): return 0
+    def sample(self): return 1
+    def reset(self): return 2
+
+def example(): return 1
+def transform(x): return x + 1
+class Adapter:
+    def apply(self, x): return transform(x)
+def run(x): return Adapter().apply(x)
+
+c = Catalog()
+c.read()
+c.write()
+",
+    )
+    .unwrap();
+    fs::write(
+        root.join("test_catalog.py"),
+        "from catalog import Catalog, example\nexample()\nCatalog().sample()\n",
+    )
+    .unwrap();
+
+    let rules = [PATHS.as_slice(), &STRUCTURE, &TEST_ONLY, &TEST_METHOD, &PUBLIC_METHOD].concat();
+    assert_eq!(chosen_findings(&root, &rules), [] as [serde_json::Value; 0]);
+    choose_rules(&root, &rules);
+    let all = chosen_findings(&root, &rules);
+    assert_eq!(all.len(), rules.len(), "{all:?}");
+    for &rule in &rules {
+        choose_rules(&root, &[rule]);
+        let one = chosen_findings(&root, &rules);
+        assert_eq!(one.len(), 1, "{rule}: {one:?}");
+        assert_eq!(one[0]["lint"], rule);
+        assert!(all.contains(&one[0]), "{rule}: {all:?}");
+    }
+}

@@ -32,11 +32,39 @@ use transfers::{Chains, Legs, clumps};
 /// Decorators that leave a function's parameters as they are.
 const PLAIN: [&str; 5] = ["cache", "classmethod", "lru_cache", "override", "staticmethod"];
 
+/// Each scope collects the evidence of the preceding scopes.
+#[derive(Default, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+enum PathScope {
+    #[default]
+    Off,
+    Names,
+    Literals,
+    Methods,
+}
+
+impl PathScope {
+    fn for_checks(checks: &Checks) -> Self {
+        checks
+            .iter()
+            .map(|check| match check {
+                Smell::UnusedPublicMethod | Smell::TestOnlyMethod => Self::Methods,
+                Smell::TestOnlyFunction | Smell::UnreachableSubsystem => Self::Literals,
+                Smell::CollapsibleAbstraction
+                | Smell::DeletionCandidate
+                | Smell::ForwardingChain => Self::Names,
+                _ => Self::Off,
+            })
+            .max()
+            .unwrap_or_default()
+    }
+}
+
 /// What the references pass sees of functions and their calls.
 #[derive(Default)]
 pub(super) struct Seen {
     checks: Checks,
     review_calls: bool,
+    scope: PathScope,
     paths: paths::Paths,
     tested: HashSet<String>,
     clients: Clients,
@@ -166,7 +194,7 @@ impl Seen {
         let review_calls = [ConstantArgument, DeadBranch, SingleUseAbstraction, UnusedParameter]
             .iter()
             .any(|s| checks.contains(s));
-        Self { checks, review_calls, ..Self::default() }
+        Self { scope: PathScope::for_checks(&checks), checks, review_calls, ..Self::default() }
     }
 
     pub(super) fn signature(
@@ -296,7 +324,7 @@ impl Seen {
         };
         let Some(name) = last_name(&call.func) else { return };
         let Expr::StringLiteral(key) = key else {
-            if (self.checks.contains(&Smell::DeletionCandidate) || self.checks_public_methods())
+            if (self.checks.contains(&Smell::DeletionCandidate) || self.scope == PathScope::Methods)
                 && matches!(name, "getattr" | "setattr" | "delattr" | "hasattr")
             {
                 let object = lookup_receiver(object, resolver);
@@ -424,7 +452,9 @@ impl Seen {
     }
 
     fn tracks_names(&self) -> bool {
-        self.review_calls || self.paths_enabled() || self.checks.contains(&Smell::UnusedReturn)
+        self.review_calls
+            || self.scope != PathScope::Off
+            || self.checks.contains(&Smell::UnusedReturn)
     }
 
     /// Notes `expr`, which ty resolves to no item: a method called on what ty does not know may be the project's.
@@ -436,7 +466,7 @@ impl Seen {
     ) {
         let Expr::Attribute(attribute) = expr else { return };
         let name = attribute.attr.as_str();
-        if self.checks_public_methods() {
+        if self.scope == PathScope::Methods {
             self.unresolved_attributes.insert(name.to_owned());
         }
         if self.checks.contains(&Smell::DeletionCandidate) && name.starts_with('_') {
@@ -450,17 +480,6 @@ impl Seen {
             if direct {
                 self.unknown.insert(name.to_owned());
             }
-        }
-    }
-
-    /// A private name used by a test, by reflection or in an export list can have other callers.
-    pub(super) fn outside_use(&mut self, name: &str) {
-        self.literal_path(name);
-        if self.paths_enabled() && name.contains('_') && name.contains('.') {
-            self.paths.mention(name);
-        }
-        if self.tracks_names() && name.starts_with('_') {
-            self.outside_uses.insert(name.to_owned());
         }
     }
 

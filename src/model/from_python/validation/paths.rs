@@ -12,13 +12,15 @@ use ruff_python_ast::{
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{
-    Bases, Checks, FileId, Finding, HashMap, HashSet, ItemId, ItemKind, Model, NodeId, Resolver,
-    Seen, Smell, bare, delegation, reductions,
+    Bases, Checks, FileId, Finding, HashMap, HashSet, ItemId, ItemKind, Model, NodeId, PathScope,
+    Resolver, Seen, Smell, bare, delegation, reductions,
 };
 use crate::model::from_python::{
     Origin,
     definitions::{Defined, last_name, statements},
 };
+
+type Site = (FileId, u32);
 
 #[derive(Default)]
 pub(super) struct Paths {
@@ -29,13 +31,14 @@ pub(super) struct Paths {
     imports: HashSet<String>,
     imported: HashSet<ItemId>,
     test_names: HashSet<String>,
-    test_calls: HashMap<ItemId, BTreeSet<(FileId, u32)>>,
+    unused: Vec<(ItemId, [Site; 2])>,
+    test_calls: HashMap<ItemId, BTreeSet<Site>>,
     pub(super) uncertain_classes: HashSet<ItemId>,
     mentions: HashSet<String>,
 }
 
 struct Definition {
-    at: (FileId, u32),
+    at: Site,
     lines: u32,
     quote: String,
     forwards: Option<ItemId>,
@@ -246,8 +249,21 @@ impl Paths {
 }
 
 impl Seen {
+    /// A private name in a test, a string or an export list can have other callers.
+    pub(in crate::model::from_python) fn outside_use(&mut self, name: &str) {
+        if self.scope >= PathScope::Literals {
+            self.paths.application.literal(name);
+        }
+        if self.scope != PathScope::Off && name.contains('_') && name.contains('.') {
+            self.paths.mention(name);
+        }
+        if self.tracks_names() && name.starts_with('_') {
+            self.outside_uses.insert(name.to_owned());
+        }
+    }
+
     pub(in crate::model::from_python) fn entry_points(&mut self, project: &toml::Table) {
-        if !self.paths_enabled() {
+        if self.scope == PathScope::Off {
             return;
         }
         let Some(metadata) = project.get("project") else { return };
@@ -275,15 +291,10 @@ impl Seen {
         definitions: &HashMap<ItemId, Defined>,
         package: bool,
     ) {
-        if !self.paths_enabled() {
+        if self.scope == PathScope::Off {
             return;
         }
         self.paths.collect(body, resolver, origin, definitions, package, &self.checks);
-    }
-
-    pub(super) fn checks_public_methods(&self) -> bool {
-        self.checks.contains(&Smell::UnusedPublicMethod)
-            || self.checks.contains(&Smell::TestOnlyMethod)
     }
 
     fn method_exposed(
@@ -312,15 +323,33 @@ impl Seen {
             || app.exposed(&module, &item.name)
     }
 
-    /// Select candidates before reading tests. Only production uses can rule out a test helper.
-    pub(in crate::model::from_python) fn test_targets(&mut self, model: &Model, below: &Bases) {
+    /// A production reference rules out both unused definitions and test helpers.
+    pub(in crate::model::from_python) fn public_targets(&mut self, model: &Model, below: &Bases) {
         let functions = self.checks.contains(&Smell::TestOnlyFunction);
         let methods = self.checks.contains(&Smell::TestOnlyMethod);
-        if !model.complete || !(functions || methods) {
+        let unused = self.checks.contains(&Smell::UnusedPublicMethod);
+        if !model.complete || !(functions || methods || unused) {
             return;
         }
         let mut used = std::mem::take(&mut self.paths.imported);
-        used.extend(model.references.iter().map(|r| r.item));
+        let mut clients = HashMap::<_, BTreeMap<_, _>>::new();
+        for r in &model.references {
+            used.insert(r.item);
+            let item = &model.items[r.item.index()];
+            if unused
+                && let Some(class) = item.parent
+                && item.takes_self
+                && !bare(&item.name).starts_with('_')
+                && r.holder != Some(class)
+                && r.holder.is_none_or(|id| model.items[id.index()].parent != Some(class))
+            {
+                clients.entry(class).or_default().entry(r.item).or_insert((r.file, r.line));
+            }
+        }
+        let client_sites = |class| {
+            let mut sites = clients.get(&class)?.values();
+            Some([*sites.next()?, *sites.next()?])
+        };
         for (&id, def) in &self.paths.definitions {
             let item = &model.items[id.index()];
             let name = bare(&item.name);
@@ -332,11 +361,13 @@ impl Seen {
                 continue;
             }
             let candidate = match item.parent {
-                Some(class) => {
-                    methods
-                        && item.takes_self
-                        && !self.method_exposed(model, id, class, below, Smell::TestOnlyMethod)
+                Some(class) if item.takes_self => {
+                    if let Some(sites) = client_sites(class) {
+                        self.paths.unused.push((id, sites));
+                    }
+                    methods && !self.method_exposed(model, id, class, below, Smell::TestOnlyMethod)
                 }
+                Some(_) => false,
                 None => {
                     functions
                         && !self.exported(model, id)
@@ -359,11 +390,11 @@ impl Seen {
         if !self.tracks_names() {
             return;
         }
-        let names = self.review_calls || self.paths_enabled();
+        let names = self.review_calls || self.scope != PathScope::Off;
         // A test can import a private function under a public name.
         let mut aliases = HashSet::new();
         for statement in statements(body) {
-            if self.paths_enabled() {
+            if self.scope != PathScope::Off {
                 imports(statement, &mut self.tested);
             }
             if let Stmt::ImportFrom(import) = statement {
@@ -406,113 +437,64 @@ impl Seen {
         });
     }
 
-    fn test_only_callers(&self, model: &Model, fixed: &HashSet<ItemId>) -> Vec<Finding> {
-        let mut hits = Vec::new();
-        for (&id, sites) in &self.paths.test_calls {
-            if sites.is_empty() || self.indirect(model, id, fixed) {
-                continue;
-            }
-            let def = &self.paths.definitions[&id];
-            let key = model.qualified(id);
-            hits.push(Finding {
-                smell: if model.items[id.index()].parent.is_some() {
-                    Smell::TestOnlyMethod
-                } else {
-                    Smell::TestOnlyFunction
-                },
-                message: format!("deslopy found calls to `{key}` only in tests"),
-                key,
-                module: model.items[id.index()].owner,
-                at: def.at,
-                quote: def.quote.clone(),
-                also: sites.iter().copied().collect(),
-                notes: Vec::new(),
-                kinds: Vec::new(),
-            });
-        }
-        hits
-    }
-
-    fn unused_public_methods(
+    fn public_findings(
         &self,
         model: &Model,
         fixed: &HashSet<ItemId>,
         below: &Bases,
     ) -> Vec<Finding> {
-        let mut used = HashSet::new();
-        let mut clients = HashMap::<_, BTreeMap<_, _>>::new();
-        for r in &model.references {
-            let item = &model.items[r.item.index()];
-            let Some(class) = item.parent else { continue };
-            if !item.takes_self || bare(&item.name).starts_with('_') {
-                continue;
+        let helpers = self.paths.test_calls.iter().filter_map(|(&id, sites)| {
+            if sites.is_empty() || self.indirect(model, id, fixed) {
+                return None;
             }
-            used.insert(r.item);
-            if r.holder != Some(class)
-                && r.holder.is_none_or(|id| model.items[id.index()].parent != Some(class))
-            {
-                clients.entry(class).or_default().entry(r.item).or_insert((r.file, r.line));
-            }
-        }
+            let smell = if model.items[id.index()].parent.is_some() {
+                Smell::TestOnlyMethod
+            } else {
+                Smell::TestOnlyFunction
+            };
+            Some((id, smell, sites.iter().copied().collect()))
+        });
         // Several missing methods can indicate an external API or a dynamic client.
         let mut candidates = HashMap::new();
-        for (&id, def) in &self.paths.definitions {
+        for &(id, sites) in &self.paths.unused {
             let item = &model.items[id.index()];
             let Some(class) = item.parent else { continue };
-            let Some(others) = clients.get(&class).filter(|sites| sites.len() >= 2) else {
-                continue;
-            };
-            let name = bare(&item.name);
-            if !item.takes_self
-                || name.starts_with('_')
-                || used.contains(&id)
-                || self.tested.contains(name)
+            if self.tested.contains(bare(&item.name))
                 || self.method_exposed(model, id, class, below, Smell::UnusedPublicMethod)
                 || self.protected(model, id, fixed)
-                || model.files[def.at.0.index()].path.ends_with("__init__.py")
             {
                 continue;
             }
-            candidates.entry(class).and_modify(|c| *c = None).or_insert(Some((id, def, others)));
+            candidates.entry(class).and_modify(|c| *c = None).or_insert(Some((id, sites)));
         }
-        candidates
-            .into_values()
-            .flatten()
-            .map(|(id, def, others)| {
+        let unused = candidates.into_values().flatten().map(|(id, sites)| {
+            let mut sites = sites.to_vec();
+            sites.dedup();
+            (id, Smell::UnusedPublicMethod, sites)
+        });
+        helpers
+            .chain(unused)
+            .map(|(id, smell, also)| {
+                let def = &self.paths.definitions[&id];
                 let key = model.qualified(id);
-                let mut sites: Vec<_> = others.values().take(2).copied().collect();
-                sites.dedup();
+                let message = if smell == Smell::UnusedPublicMethod {
+                    format!("deslopy found no use of `{key}`")
+                } else {
+                    format!("deslopy found calls to `{key}` only in tests")
+                };
                 Finding {
-                    smell: Smell::UnusedPublicMethod,
-                    message: format!("deslopy found no use of `{key}`"),
+                    smell,
+                    message,
                     key,
                     module: model.items[id.index()].owner,
                     at: def.at,
                     quote: def.quote.clone(),
-                    also: sites,
+                    also,
                     notes: Vec::new(),
                     kinds: Vec::new(),
                 }
             })
             .collect()
-    }
-
-    pub(super) fn literal_path(&mut self, name: &str) {
-        if self.checks.contains(&Smell::UnreachableSubsystem)
-            || self.checks.contains(&Smell::TestOnlyFunction)
-            || self.checks_public_methods()
-        {
-            self.paths.application.literal(name);
-        }
-    }
-
-    pub(super) fn paths_enabled(&self) -> bool {
-        self.checks.contains(&Smell::DeletionCandidate)
-            || self.checks.contains(&Smell::ForwardingChain)
-            || self.checks.contains(&Smell::TestOnlyFunction)
-            || self.checks_public_methods()
-            || self.checks.contains(&Smell::UnreachableSubsystem)
-            || self.checks.contains(&Smell::CollapsibleAbstraction)
     }
 
     fn protected(&self, model: &Model, id: ItemId, fixed: &HashSet<ItemId>) -> bool {
@@ -539,24 +521,30 @@ impl Seen {
         fixed: &HashSet<ItemId>,
         below: &Bases,
     ) -> Vec<Finding> {
-        if !model.complete || !self.paths_enabled() {
+        if !model.complete || self.scope == PathScope::Off {
             return Vec::new();
         }
-        let mut hits = Vec::new();
-        let candidates = self.paths.definitions.keys().copied().filter(|&id| {
-            model.items[id.index()].parent.is_none()
-                && !below.contains_key(&id)
-                && !self.protected(model, id, fixed)
-        });
-        if self.checks.contains(&Smell::UnreachableSubsystem) {
-            hits = self.paths.subsystems(model, candidates.clone().collect(), &self.tested);
-        }
-        hits.extend(self.test_only_callers(model, fixed));
-        if self.checks.contains(&Smell::UnusedPublicMethod) {
-            hits.extend(self.unused_public_methods(model, fixed, below));
-        }
-        if self.checks.contains(&Smell::CollapsibleAbstraction) {
-            hits.extend(self.collapsible(model, &candidates.collect(), fixed));
+        let mut hits = self.public_findings(model, fixed, below);
+        let subsystems = self.checks.contains(&Smell::UnreachableSubsystem);
+        let collapse = self.checks.contains(&Smell::CollapsibleAbstraction);
+        if subsystems || collapse {
+            let candidates = self
+                .paths
+                .definitions
+                .keys()
+                .copied()
+                .filter(|&id| {
+                    model.items[id.index()].parent.is_none()
+                        && !below.contains_key(&id)
+                        && !self.protected(model, id, fixed)
+                })
+                .collect();
+            if collapse {
+                hits.extend(self.collapsible(model, &candidates, fixed));
+            }
+            if subsystems {
+                hits.extend(self.paths.subsystems(model, candidates, &self.tested));
+            }
         }
         if self.checks.contains(&Smell::DeletionCandidate)
             || self.checks.contains(&Smell::ForwardingChain)
