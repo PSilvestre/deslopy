@@ -55,13 +55,19 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextSize};
 
+mod clients;
+mod patterns;
+pub(super) use patterns::field_checks;
+mod transfers;
+
 use super::definitions::{called, last_name};
-use super::inherit::{bare, below, nearest, reached};
+use super::inherit::{Bases, bare, nearest, reached};
 use super::interfaces::Class;
 use super::resolve::Resolver;
-use crate::limits::Limit;
-use crate::model::{FileId, Finding, ItemId, ItemKind, Model, NodeId, Smell, Wrapper};
+use crate::model::{Experiments, FileId, Finding, ItemId, ItemKind, Model, NodeId, Smell, Wrapper};
 use crate::words::{agreeing, counted};
+use clients::Clients;
+use transfers::{Chains, Legs, clumps};
 
 /// Decorators that leave a function's parameters as they are.
 const PLAIN: [&str; 5] = ["cache", "classmethod", "lru_cache", "override", "staticmethod"];
@@ -69,6 +75,10 @@ const PLAIN: [&str; 5] = ["cache", "classmethod", "lru_cache", "override", "stat
 /// What the references pass sees of functions and their calls.
 #[derive(Default)]
 pub(super) struct Seen {
+    experiments: Experiments,
+    clients: Clients,
+    patterns: patterns::Patterns,
+    outside_uses: HashSet<String>,
     signatures: HashMap<ItemId, Signature>,
     calls: Vec<Call>,
     /// Functions the code hands around, and classes it hands around: who calls them is unknown.
@@ -126,6 +136,8 @@ struct Signature {
     /// Its result, named `return`, if it lets in `None` and no `return` gives it, with how many
     /// `return`s there are.
     result: Option<(Parameter, usize)>,
+    private_result: Option<Parameter>,
+    consumed: HashSet<String>,
 }
 
 /// Where a call passes a value: at a place among its positional arguments, or by name.
@@ -154,6 +166,7 @@ struct Argument {
 struct Call {
     /// A function, or a class whose constructor it calls.
     target: ItemId,
+    discarded: bool,
     positional: Vec<Argument>,
     keywords: Vec<(String, Argument)>,
     /// It unpacks `*args` or `**kwargs`: what it passes is unknown.
@@ -166,18 +179,26 @@ struct Call {
 }
 
 impl Seen {
+    pub(super) fn new(experiments: Experiments) -> Self {
+        Self { experiments, ..Self::default() }
+    }
+
     pub(super) fn signature(
         &mut self,
         function: &StmtFunctionDef,
-        item: ItemId,
+        (item, items): (ItemId, &[crate::model::Item]),
         (file, module): (FileId, NodeId),
         resolver: &Resolver<'_, '_>,
     ) {
+        self.patterns.read(&self.experiments, function, (item, items), file, resolver);
         let plain = function.decorator_list.iter().all(|decorator| {
             last_name(&decorator.expression).is_some_and(|name| PLAIN.contains(&name))
         });
         if !plain {
             return;
+        }
+        if self.experiments.contains(&Smell::RepeatedOperation) {
+            self.clients.read(function, item, file, resolver);
         }
         let parameters = &function.parameters;
         let positional = parameters.posonlyargs.len() + parameters.args.len();
@@ -190,7 +211,14 @@ impl Seen {
             line: resolver.line(parameter),
             quote: resolver.quote(parameter),
         };
-        let optional = all.iter().filter(|(parameter, _)| accepts_none(parameter));
+        let optional = all.iter().filter(|(parameter, _)| {
+            parameter.default.as_deref().is_some_and(Expr::is_none_literal_expr)
+                || parameter
+                    .parameter
+                    .annotation
+                    .as_deref()
+                    .is_some_and(|ty| resolver.optional_annotation(ty))
+        });
         let branched = branched(function);
         let flags = all.iter().filter_map(|one| {
             let default = one.0.default.as_deref()?.as_boolean_literal_expr()?.value;
@@ -200,23 +228,52 @@ impl Seen {
         let names = (all.iter())
             .map(|(parameter, at)| (parameter.parameter.name.to_string(), *at))
             .collect();
-        let mut passed = handed_on(function);
+        let (mut passed, used) = handed_on(function);
         // What the function works on: its first parameter, after `self` or `cls`.
         let receiver = all
             .first()
             .is_some_and(|(first, _)| matches!(first.parameter.name.as_str(), "self" | "cls"));
-        let handed = (all.iter().skip(1 + usize::from(receiver)))
-            .filter_map(|one| Some((described(one), passed.remove(one.0.parameter.name.as_str())?)))
-            .collect();
+        let handed = (all.iter().skip(
+            usize::from(!self.experiments.contains(&Smell::DataClump)) + usize::from(receiver),
+        ))
+        .filter_map(|one| Some((described(one), passed.remove(one.0.parameter.name.as_str())?)))
+        .collect();
         // A bare `-> None` lets in nothing else.
         let result = (function.returns.as_deref())
-            .filter(|returns| !returns.is_none_literal_expr() && names_none(returns))
+            .filter(|returns| resolver.optional_annotation(returns))
             .and_then(|returns| {
                 let (line, quote) = (resolver.line(returns), resolver.quote(returns));
                 let parameter = Parameter { name: "return".to_owned(), at: None, line, quote };
-                Some((parameter, never_none(function, resolver)?))
+                Some((parameter, resolver.non_none_returns(function)?))
             });
-        let signature = Signature { file, module, optional, flags, names, handed, result };
+        let consumed = if self.experiments.contains(&Smell::DataClump) {
+            used.into_iter().filter(|(_, read)| *read).map(|(name, _)| name.to_owned()).collect()
+        } else {
+            HashSet::new()
+        };
+        let private = function.name.starts_with('_') && !function.name.ends_with("__");
+        let private_result = (self.experiments.contains(&Smell::UnusedReturn)
+            && private
+            && !function.is_async
+            && function.decorator_list.is_empty()
+            && resolver.non_none_returns(function).is_some())
+        .then(|| Parameter {
+            name: "return".to_owned(),
+            at: None,
+            line: resolver.line(&function.name),
+            quote: resolver.quote(&function.name),
+        });
+        let signature = Signature {
+            file,
+            module,
+            optional,
+            flags,
+            names,
+            handed,
+            result,
+            private_result,
+            consumed,
+        };
         self.signatures.insert(item, signature);
     }
 
@@ -245,6 +302,7 @@ impl Seen {
         };
         self.calls.push(Call {
             target: item,
+            discarded: matches!(parents, [.., AnyNodeRef::StmtExpr(_), AnyNodeRef::ExprCall(_)]),
             positional: arguments.args.iter().map(passed).collect(),
             keywords: (arguments.keywords.iter())
                 .filter_map(|keyword| {
@@ -347,16 +405,48 @@ impl Seen {
         parents: &[AnyNodeRef<'_>],
         resolver: &Resolver<'_, '_>,
     ) {
+        let direct = called(expr, parents).is_some();
         if let Expr::Attribute(attribute) = expr
-            && called(expr, parents).is_some()
+            && (direct || self.experiments.contains(&Smell::UnusedReturn))
             && resolver.unknown(&attribute.value)
         {
-            self.unknown.insert(attribute.attr.to_string());
+            self.outside_use(attribute.attr.as_str());
+            if direct {
+                self.unknown.insert(attribute.attr.to_string());
+            }
         }
     }
 
+    /// A private name used by a test, by reflection or in an export list can have other callers.
+    pub(super) fn outside_use(&mut self, name: &str) {
+        if self.experiments.contains(&Smell::UnusedReturn) && name.starts_with('_') {
+            self.outside_uses.insert(name.to_owned());
+        }
+    }
+
+    pub(super) fn test_uses(&mut self, body: &[Stmt], resolver: &Resolver<'_, '_>, model: &Model) {
+        if !self.experiments.contains(&Smell::UnusedReturn) {
+            return;
+        }
+        ruff_python_ast::helpers::any_over_body(body, |expr| {
+            match expr {
+                Expr::Name(_) | Expr::Attribute(_) => {
+                    for item in resolver.items(expr) {
+                        self.outside_use(bare(&model.items[item.index()].name));
+                    }
+                    if let Some(name) = last_name(expr) {
+                        self.outside_use(name);
+                    }
+                }
+                Expr::StringLiteral(s) => self.outside_use(s.value.to_str()),
+                _ => {}
+            }
+            false
+        });
+    }
+
     /// The findings of `over-validation`, `literal-flag` and `pass-through-parameter`.
-    pub(super) fn settle(self, model: &Model, classes: &[Class]) -> Vec<Finding> {
+    pub(super) fn settle(self, model: &Model, classes: &[Class], below: &Bases) -> Vec<Finding> {
         let kinds = Kinds {
             foreign: classes.iter().filter(|class| class.foreign).map(|class| class.item).collect(),
             protocols: classes
@@ -365,9 +455,11 @@ impl Seen {
                 .map(|class| class.item)
                 .collect(),
         };
-        let mut findings = self.parameters(model, &kinds);
-        findings.extend(self.probes(model, &kinds));
+        let mut findings = self.parameters(model, &kinds, below);
+        findings.extend(self.probes(model, &kinds, below));
         findings.extend(self.decided(model));
+        findings.extend(self.clients.findings(model));
+        findings.extend(self.patterns.findings(model));
         findings
     }
 
@@ -412,7 +504,7 @@ impl Seen {
     }
 
     /// A finding for each attribute that checks ask a class for, at the first check.
-    fn probes(&self, model: &Model, kinds: &Kinds) -> Vec<Finding> {
+    fn probes(&self, model: &Model, kinds: &Kinds, below: &Bases) -> Vec<Finding> {
         let members: HashSet<(ItemId, &str)> = (model.items.iter())
             .filter_map(|item| Some((item.parent?, bare(&item.name))))
             .collect();
@@ -421,7 +513,6 @@ impl Seen {
         for probe in &self.probes {
             asked.entry((probe.class, probe.attribute.as_str())).or_default().push(probe);
         }
-        let below = below(&model.bases);
         let mut findings = Vec::new();
         for ((class, attribute), probes) in asked {
             // The class and the classes above it.
@@ -435,7 +526,7 @@ impl Seen {
             let answer = if inherits(attribute) {
                 "which it has".to_owned()
             } else {
-                let mut having: Vec<String> = reached(&below, class)
+                let mut having: Vec<String> = reached(below, class)
                     .into_iter()
                     .filter(|&sub| has(sub, attribute))
                     .map(|class| model.qualified(class))
@@ -476,7 +567,7 @@ impl Seen {
 
     /// The findings of each function's signature: a parameter that lets in `None` that no call
     /// passes, a literal flag, a result that is never `None`, and a pass-through.
-    fn parameters(&self, model: &Model, kinds: &Kinds) -> Vec<Finding> {
+    fn parameters(&self, model: &Model, kinds: &Kinds, below: &Bases) -> Vec<Finding> {
         let items = &model.items;
         let methods: HashMap<(ItemId, &str), ItemId> = (items.iter().enumerate())
             .filter(|(_, item)| item.kind == ItemKind::Function)
@@ -506,7 +597,6 @@ impl Seen {
                 calls.entry(target).or_default().push(call);
             }
         }
-        let below = below(&model.bases);
         // A call through a protocol is one of each method of its name.
         let protocol_methods: HashSet<&str> = (items.iter())
             .filter(|item| item.parent.is_some_and(|class| kinds.protocols.contains(&class)))
@@ -525,7 +615,7 @@ impl Seen {
                             || protocol_methods.contains(name)
                             || kinds.foreign.contains(&class)
                             || nearest(&model.bases, class, same).is_some()
-                            || nearest(&below, class, same).is_some())
+                            || nearest(below, class, same).is_some())
                 });
                 escaped.contains(&function) || stands_in
             })
@@ -538,6 +628,24 @@ impl Seen {
                 continue;
             }
             let qualified = format!("{}.{}", model.tree.display(signature.module), item.name);
+            if let Some(result) = &signature.private_result
+                && model.complete
+                && !self.outside_uses.contains(bare(&item.name))
+                && seen.iter().all(|call| call.discarded)
+            {
+                let message = format!(
+                    "all {} of `{qualified}` discard its return value",
+                    counted(seen.len(), "known call")
+                );
+                findings.push(finding(
+                    Smell::UnusedReturn,
+                    &qualified,
+                    signature,
+                    result,
+                    message,
+                    seen.iter().map(|call| call.site).collect(),
+                ));
+            }
             for (flag, default) in &signature.flags {
                 findings.extend(literal_flag(&qualified, signature, (flag, *default), seen));
             }
@@ -601,7 +709,7 @@ impl Seen {
                         Slot::Named(named) => name == named,
                     });
                     let Some((name, _)) = name else { continue 'handed };
-                    to.push(((target, name.as_str()), call.site));
+                    to.push(((target, name.as_str()), call.site, call.start));
                 }
                 legs.insert((function, parameter.name.as_str()), to);
             }
@@ -610,111 +718,22 @@ impl Seen {
             .filter(|(_, wrapper)| matches!(wrapper, Wrapper::Forwarder { .. }))
             .map(|(&function, _)| function)
             .collect();
-        let chains = Chains { legs, forwarders, depths: HashMap::new() };
-        chains.findings(model, &self.signatures)
-    }
-}
-
-/// The parameters that functions only hand on, and where to.
-struct Chains<'a> {
-    legs: Legs<'a>,
-    forwarders: HashSet<ItemId>,
-    /// How many functions in a row, from each parameter's, hand its value on
-    /// without a use, forwarders not counted.
-    depths: HashMap<Hand<'a>, usize>,
-}
-
-impl<'a> Chains<'a> {
-    /// A finding for each function that starts chains of more than
-    /// `pass-through-parameter.functions`, with the longest chain.
-    fn findings(mut self, model: &Model, signatures: &HashMap<ItemId, Signature>) -> Vec<Finding> {
-        for hand in self.legs.keys().copied().collect::<Vec<_>>() {
-            self.depth(hand, &mut HashSet::new());
-        }
-        // What a function that counts hands on starts no chain of its own.
-        let landed: HashSet<Hand<'_>> = (self.legs.iter())
-            .filter(|((function, _), _)| !self.forwarders.contains(function))
-            .flat_map(|(_, to)| to.iter().map(|&(to, _)| to))
-            .collect();
-        let mut heads: BTreeMap<ItemId, Vec<(usize, &str)>> = BTreeMap::new();
-        for (&hand, &count) in &self.depths {
-            let starts = !landed.contains(&hand) && !self.forwarders.contains(&hand.0);
-            if starts && count >= Limit::PassThroughFunctions.get() {
-                heads.entry(hand.0).or_default().push((count, hand.1));
-            }
-        }
-        // The helpers of one module are its own: no other module's interface carries the value.
-        let module = |function: &ItemId| model.items[function.index()].owner;
-        let crosses = |path: &[ItemId]| path.iter().any(|f| module(f) != module(&path[0]));
         let mut findings = Vec::new();
-        for (function, handed) in heads {
-            let mut handed: Vec<_> = (handed.into_iter())
-                .map(|(count, name)| (count, name, self.longest((function, name))))
-                .filter(|(_, _, (path, _))| crosses(path))
-                .collect();
-            handed.sort_by_key(|&(count, name, _)| (std::cmp::Reverse(count), name));
-            let Some((count, name, (path, also))) = handed.first().cloned() else { continue };
-            let names: Vec<String> =
-                path.iter().map(|&function| model.qualified(function)).collect();
-            let signature = &signatures[&function];
-            let parameter = (signature.handed.iter())
-                .find(|(parameter, _)| parameter.name == name)
-                .map(|(parameter, _)| parameter)
-                .expect("a chain starts at a handed parameter");
-            let message = format!(
-                "`{}` takes `{name}` only to hand it on: {count} functions in a row pass it without a use, to `{}`",
-                names[0],
-                names[names.len() - 1]
-            );
-            let mut found =
-                finding(Smell::PassThrough, &names[0], signature, parameter, message, also);
-            found.notes.push(format!("the path: `{}`", names.join("` → `")));
-            if handed.len() > 1 {
-                let others: Vec<&str> = handed[1..].iter().map(|&(_, name, _)| name).collect();
-                found.notes.push(format!("it hands on `{}` the same way", others.join("`, `")));
-            }
-            findings.push(found);
+        if self.experiments.contains(&Smell::DataClump) {
+            findings = clumps(&legs, model, &self.signatures, fixed);
+            // The pass-through rule leaves out the first parameter the function works on.
+            legs.retain(|&(function, name), _| {
+                let names = &self.signatures[&function].names;
+                let receiver =
+                    names.first().is_some_and(|(p, _)| matches!(p.as_str(), "self" | "cls"));
+                names.get(usize::from(receiver)).is_none_or(|(p, _)| p != name)
+            });
         }
+        let chains = Chains::new(legs, forwarders);
+        findings.extend(chains.findings(model, &self.signatures));
         findings
     }
-
-    /// The functions of the longest chain from `hand`, each once, and the calls between them.
-    fn longest(&self, mut hand: Hand<'a>) -> (Vec<ItemId>, Vec<(FileId, u32)>) {
-        let (mut path, mut also, mut passed) = (vec![hand.0], Vec::new(), HashSet::from([hand]));
-        while let Some(next) = self.legs.get(&hand) {
-            let fresh = next.iter().filter(|(to, _)| !passed.contains(to));
-            let deepest = fresh.max_by_key(|(to, _)| self.depths.get(to).copied().unwrap_or(0));
-            let Some(&(to, site)) = deepest else { break };
-            (hand, _) = (to, passed.insert(to));
-            path.push(to.0);
-            also.push(site);
-        }
-        (path, also)
-    }
-
-    fn depth(&mut self, hand: Hand<'a>, open: &mut HashSet<Hand<'a>>) -> usize {
-        if let Some(&known) = self.depths.get(&hand) {
-            return known;
-        }
-        let Some(to) = self.legs.get(&hand).cloned() else { return 0 };
-        if !open.insert(hand) {
-            // A function that hands it to itself: the chain goes no further.
-            return 0;
-        }
-        let deepest = to.iter().map(|&(next, _)| self.depth(next, open)).max();
-        open.remove(&hand);
-        let own = usize::from(!self.forwarders.contains(&hand.0));
-        let found = own + deepest.unwrap_or(0);
-        self.depths.insert(hand, found);
-        found
-    }
 }
-
-/// A parameter of a function, by its name.
-type Hand<'a> = (ItemId, &'a str);
-
-/// Each parameter that a function only hands on, to the parameter it is handed to, and where.
-type Legs<'a> = HashMap<Hand<'a>, Vec<(Hand<'a>, (FileId, u32))>>;
 
 impl Call {
     /// What the call passes for `parameter`: nothing, if its default holds.
@@ -858,20 +877,23 @@ impl<'a> SourceOrderVisitor<'a> for Tests<'a> {
 
 /// The parameters of `function` that its body hands to one call as they are,
 /// and uses in no other way, each with where it is handed.
-fn handed_on(function: &StmtFunctionDef) -> HashMap<&str, (TextSize, Slot)> {
+type Transfers<'a> = HashMap<&'a str, (TextSize, Slot)>;
+
+fn handed_on(function: &StmtFunctionDef) -> (Transfers<'_>, HashMap<&str, bool>) {
     let names = function.parameters.iter_non_variadic_params();
     let mut uses = Uses {
         parameters: names.map(|parameter| parameter.parameter.name.as_str()).collect(),
         handed: HashMap::new(),
-        used: HashSet::new(),
+        used: HashMap::new(),
         nested: 0,
     };
     uses.visit_body(&function.body);
     let Uses { handed, used, .. } = uses;
-    (handed.into_iter())
-        .filter(|(name, _)| !used.contains(name))
+    let single = (handed.into_iter())
+        .filter(|(name, _)| !used.contains_key(name))
         .filter_map(|(name, mut calls)| (calls.len() == 1).then(|| (name, calls.remove(0))))
-        .collect()
+        .collect();
+    (single, used)
 }
 
 /// How a function's body uses its parameters: those it hands to a call as
@@ -879,7 +901,8 @@ fn handed_on(function: &StmtFunctionDef) -> HashMap<&str, (TextSize, Slot)> {
 struct Uses<'a> {
     parameters: HashSet<&'a str>,
     handed: HashMap<&'a str, Vec<(TextSize, Slot)>>,
-    used: HashSet<&'a str>,
+    /// True when the current function reads the parameter outside a direct argument.
+    used: HashMap<&'a str, bool>,
     /// How deep in nested functions and classes the walk is: what they hand
     /// on, they use.
     nested: usize,
@@ -908,7 +931,8 @@ impl<'a> SourceOrderVisitor<'a> for Uses<'a> {
     fn visit_expr(&mut self, expr: &'a Expr) {
         match expr {
             Expr::Name(name) if self.parameters.contains(name.id.as_str()) => {
-                self.used.insert(name.id.as_str());
+                *self.used.entry(name.id.as_str()).or_default() |=
+                    name.ctx == ExprContext::Load && self.nested == 0;
             }
             Expr::Call(call) if self.nested == 0 => {
                 self.visit_expr(&call.func);
@@ -969,39 +993,6 @@ fn handed(expr: &Expr, parents: &[AnyNodeRef<'_>]) -> bool {
     }
 }
 
-/// How many `return`s the body of `function` has, if it has one or more,
-/// none of them may give `None`, and the body cannot run off its end. A
-/// generator's result is no value.
-fn never_none(function: &StmtFunctionDef, resolver: &Resolver<'_, '_>) -> Option<usize> {
-    let mut returns = Returns { values: Vec::new(), generator: false };
-    returns.visit_body(&function.body);
-    let count = returns.values.len();
-    let none = |value: Option<&Expr>| value.is_none_or(|value| resolver.may_be_none(value));
-    let gives = !returns.generator && ends(&function.body) && !returns.values.into_iter().any(none);
-    (gives && count > 0).then_some(count)
-}
-
-/// Whether `body` cannot run off its end: it ends in a `return` or a
-/// `raise`, or in an `if`, `with` or `try` whose every way out does.
-fn ends(body: &[Stmt]) -> bool {
-    match body.last() {
-        Some(Stmt::Return(_) | Stmt::Raise(_)) => true,
-        Some(Stmt::If(branch)) => {
-            ends(&branch.body)
-                && branch.elif_else_clauses.last().is_some_and(|last| last.test.is_none())
-                && branch.elif_else_clauses.iter().all(|clause| ends(&clause.body))
-        }
-        Some(Stmt::With(with)) => ends(&with.body),
-        Some(Stmt::Try(attempt)) => {
-            (ends(&attempt.body) || ends(&attempt.orelse))
-                && attempt.handlers.iter().all(|handler| match handler {
-                    ruff_python_ast::ExceptHandler::ExceptHandler(handler) => ends(&handler.body),
-                })
-        }
-        _ => false,
-    }
-}
-
 /// Whether `parents` hold an `except` or a `finally` clause of a `try` whose body assigns
 /// `name`. ty finds `name` there as the body leaves it at its end, but an exception can stop
 /// the body before the assignment.
@@ -1010,88 +1001,8 @@ fn after_failure(name: &str, parents: &[AnyNodeRef<'_>]) -> bool {
         let [AnyNodeRef::StmtTry(attempt), inner] = pair else { return false };
         let cleanup = matches!(inner, AnyNodeRef::ExceptHandlerExceptHandler(_))
             || attempt.finalbody.iter().any(|stmt| stmt.range() == inner.range());
-        if !cleanup {
-            return false;
-        }
-        let mut assigns = Assigns { name, found: false };
-        assigns.visit_body(&attempt.body);
-        assigns.found
+        cleanup && ruff_python_ast::helpers::any_over_body(&attempt.body, |expr| {
+            matches!(expr, Expr::Name(bound) if bound.ctx == ExprContext::Store && bound.id.as_str() == name)
+        })
     })
-}
-
-/// Whether code assigns `name`.
-struct Assigns<'n> {
-    name: &'n str,
-    found: bool,
-}
-
-impl<'a> SourceOrderVisitor<'a> for Assigns<'_> {
-    fn visit_expr(&mut self, expr: &'a Expr) {
-        if let Expr::Name(bound) = expr
-            && bound.ctx == ExprContext::Store
-            && bound.id.as_str() == self.name
-        {
-            self.found = true;
-        }
-        source_order::walk_expr(self, expr);
-    }
-}
-
-/// The values of a body's `return`s, and whether it yields, not counting the
-/// functions and classes written in it.
-struct Returns<'a> {
-    values: Vec<Option<&'a Expr>>,
-    generator: bool,
-}
-
-impl<'a> SourceOrderVisitor<'a> for Returns<'a> {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        match stmt {
-            Stmt::FunctionDef(_) | Stmt::ClassDef(_) => {}
-            Stmt::Return(found) => {
-                self.values.push(found.value.as_deref());
-                source_order::walk_stmt(self, stmt);
-            }
-            _ => source_order::walk_stmt(self, stmt),
-        }
-    }
-
-    fn visit_expr(&mut self, expr: &'a Expr) {
-        match expr {
-            Expr::Lambda(_) => {}
-            Expr::Yield(_) | Expr::YieldFrom(_) => self.generator = true,
-            _ => source_order::walk_expr(self, expr),
-        }
-    }
-}
-
-/// Whether a parameter lets in `None`: its default is `None`, or its annotation names it.
-fn accepts_none(parameter: &ParameterWithDefault) -> bool {
-    parameter.default.as_deref().is_some_and(Expr::is_none_literal_expr)
-        || parameter.parameter.annotation.as_deref().is_some_and(names_none)
-}
-
-/// `X | None`, `Optional[X]`, `Union[X, None]`, `Annotated[X | None, ...]`, and the same in a string.
-fn names_none(annotation: &Expr) -> bool {
-    match annotation {
-        Expr::NoneLiteral(_) => true,
-        Expr::BinOp(union) => names_none(&union.left) || names_none(&union.right),
-        Expr::Subscript(subscript) => {
-            let arguments = match &*subscript.slice {
-                Expr::Tuple(tuple) => &tuple.elts[..],
-                slice => std::slice::from_ref(slice),
-            };
-            match last_name(&subscript.value) {
-                Some("Optional") => true,
-                Some("Union") => arguments.iter().any(names_none),
-                Some("Annotated") => arguments.first().is_some_and(names_none),
-                _ => false,
-            }
-        }
-        Expr::StringLiteral(string) => {
-            let text = string.value.to_str();
-            text.contains("None") || text.contains("Optional[")
-        }
-        _ => false,
-    }
 }

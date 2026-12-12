@@ -12,7 +12,7 @@ use ruff_python_ast::comparable::ComparableStmt;
 use ruff_python_ast::{Expr, Stmt, StmtClassDef};
 
 use super::definitions::{shape, statements};
-use super::inherit::below;
+use super::inherit::Bases;
 use super::resolve::Resolver;
 use crate::limits::Limit;
 use crate::model::{FileId, Finding, ItemId, Model, Smell};
@@ -65,14 +65,11 @@ impl Overrides {
 
     /// A finding for each method name whose overrides, in sibling classes,
     /// repeat the same statements.
-    pub(super) fn settle(self, model: &Model) -> Vec<Finding> {
-        let below: BTreeMap<ItemId, Vec<ItemId>> = below(&model.bases).into_iter().collect();
+    pub(super) fn settle(self, model: &Model, below: &Bases) -> Vec<Finding> {
         let mut findings = Vec::new();
-        for (base, mut children) in below {
-            children.sort();
-            children.dedup();
+        for (&base, children) in below {
             let mut named: BTreeMap<&str, Vec<(ItemId, &Method)>> = BTreeMap::new();
-            for child in children {
+            for &child in children {
                 for method in self.0.get(&child).into_iter().flatten() {
                     named.entry(&method.name).or_default().push((child, method));
                 }

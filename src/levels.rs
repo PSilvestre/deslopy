@@ -14,7 +14,7 @@
 //! `copied-override` and `parallel-hierarchy` warn: they propose a design
 //! pattern, and the code may be simpler without it. `pass-through-parameter`
 //! warns: the value may have no better place. `wall-of-text` warns: a reader
-//! may need the text as it is. The other lints are errors.
+//! may need the text as it is. Experimental lints are off by default. The rest are errors.
 
 use std::collections::BTreeMap;
 
@@ -76,6 +76,16 @@ impl Levels {
             | Lint::CopiedOverride
             | Lint::ParallelHierarchy
             | Lint::WallOfText => Level::Warn,
+            Lint::RepeatedOperation
+            | Lint::DataClump
+            | Lint::UnusedReturn
+            | Lint::RepeatedTraversal
+            | Lint::RepeatedAdapter
+            | Lint::ConstructorFamily
+            | Lint::DataclassCopy
+            | Lint::RepeatedStateScope
+            | Lint::RepeatedProperty
+            | Lint::RepeatedHandlerChain => Level::Off,
             _ => Level::Error,
         };
         self.0.get(&lint).copied().unwrap_or(default)

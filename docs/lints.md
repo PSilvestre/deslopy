@@ -16,7 +16,7 @@ wall-of-text.paragraph-words = 100
 | Limit | Default | What it is |
 | --- | --- | --- |
 | `held-in-mind` | 5 | What a reader holds in mind at once, from 3 to 9. Notes and pictures list no more. |
-| `shown` | 5 | The findings that a report shows, those that matter most first. |
+| `shown` | 5 | The number of ranked text reports to show. A field group counts as one report. |
 | `wide-directory.members` | 15 | The most files and directories in one directory. |
 | `long-file.lines` | 2000 | The most lines in one file. |
 | `shallow-module.break-even` | 1 | How many times what a package shows it must hide. |
@@ -101,6 +101,10 @@ Sibling modules that use each other in a circle.
 
 Things that know each other in a circle, across modules or more than `held-in-mind` of them.
 
+For large tangles and module cycles, deslopy tests the dependencies shown in the report.
+It removes each one in turn and measures the largest group that still contains a cycle.
+When a cut shrinks that group, the picture starts there. The report gives its location and the predicted effect.
+
 ## field-leak
 
 Code outside a class that works on an attribute the class guards. A class guards the attributes
@@ -128,6 +132,10 @@ subclasses: a module hides what it defines.
   a leak. Handing on a container, `f(queue.items)`, is a leak: the call can change it.
 - Reading a field of a value class, a frozen dataclass or a named tuple, leaks nothing, whatever
   its type: nothing can assign it.
+
+When several fields have the same lint and owner, the text report groups their access sites by client module.
+Each field shows the client's count and the total when other clients also use it.
+By default, each field lists up to `held-in-mind` locations per client. Use `--full` for every grouped location.
 
 ## navigation
 
@@ -176,6 +184,7 @@ A check for what the project always has:
 What it misses:
 
 - It counts only the calls that ty resolves, outside tests.
+- A result qualifies only when ty can rule out an implicit return. A context manager can suppress an exception.
 - It does not report a function that code hands around, that a decorator wraps, or that a
   method of the same name can stand in for.
 - It does not report a package's interface, which is what its `__init__` imports. Callers
@@ -408,3 +417,101 @@ error[time-in-test]: `tests.test_clock.test_waits_for_the_worker` uses the real 
 - A wait of zero only yields, and is no use of the clock.
 - A fake clock, `freezegun.freeze_time` or `time_machine.travel`, covers the test that it is in
   or on, and all of a module that it is in at the top.
+
+## repeated-operation
+
+Two client modules call the same two methods on one receiver. This experimental rule is off by default.
+
+- The calls must be adjacent statements, or one call must occur inside the other.
+- Both methods must resolve to one class. Both client modules must differ from the class's module.
+- Operators, constants, and argument positions must match. Function parameters can have different names.
+- It skips local aliases, conditional arguments, and intermediate assignments. It reports one group per ordered method pair.
+
+For example, two clients each read stock, subtract one, and write the count back.
+A single `Catalog.reserve(name)` method can own that change.
+
+## data-clump
+
+Three or more parameters follow the same calls until one function uses them. This experimental rule is off by default.
+
+- The group must travel unchanged through at least two resolved calls and cross a module boundary.
+- It follows positional and keyword arguments, including renamed parameters. It reports the start of the group.
+- Unpacked arguments, ambiguous calls, and a value used by an intermediate function break the chain.
+- A finding shows which values travel together. Check whether one object can name them without changing a public interface.
+
+## unused-return-value
+
+Every known call to a private function discards its result. This experimental rule requires a complete scan and defaults to off.
+
+- The function name starts with an underscore. It must return a known non-None value on every returning path.
+- A single call that uses the result excludes the function. A callback reference, export, or test use also excludes it.
+- It skips decorated functions, generators, coroutines, special methods, and methods with an unresolved caller or override.
+- A private name in a string can indicate reflection. The rule skips matching names throughout the project.
+- Check whether a caller missed the value. Preserve side effects when removing a return expression.
+
+## repeated-traversal
+
+Two methods of one class repeat the same tree walk. This experimental check defaults to off.
+
+- Each method starts a list or a standard-library deque with its receiver.
+- The loop takes one node, sets attributes on it, then extends the queue with that node's children.
+- The container, pop method, and child attribute or method must agree. Local variable names can differ.
+- Pruning, early exits, queue access during the visit, and recursive walks fall outside the check.
+
+An iterator can yield the node before reading its children. This keeps the original order when a visit changes children.
+
+## repeated-adapter
+
+Two functions use the same built-in `hasattr` probe and return the same pair of method calls.
+This experimental check defaults to off.
+
+- Both calls must use the tested receiver. It must resolve to an imported module or a project class.
+- The check compares both complete branches, including the argument expressions.
+- It also compares an enclosing `try` when the probe is its only body statement.
+  For this form, both sites must share a source file.
+- It reads branches at function level. Different local names and different ways of writing a fallback can hide a match.
+
+Share the translation in a function, or reuse an existing method with that behavior.
+
+## constructor-family
+
+Two functions use the same setting to choose different product roles. This experimental check defaults to off.
+
+- The selector must resolve to the same project field or module variable, with the same expression at both sites.
+- Each `if` chain or `match` must test the same two or more enum members or strings.
+- Each arm must return a direct call to a project class. Its name must match the kind and role, such as `CsvReader`.
+- A default may raise. A guard, a default product, or a separate parameter in each function excludes the candidate.
+
+Choose the reader and writer together in one table. Each caller can still supply its own constructor arguments.
+
+[Package trials and example refactors](pattern-trials.md)
+
+## dataclass-copy
+
+A function builds a frozen dataclass, then immediately returns another instance of the same class.
+Both calls supply every field. At least two fields repeat simple names or literals.
+One field changes using the first instance. Consider `dataclasses.replace` for that field.
+
+The check reads plain dataclasses defined in the same module. It skips inheritance, custom initialization, and field factories.
+This experimental check defaults to off.
+
+## repeated-state-scope
+
+Two methods of one class save state, change it inside a `try`, and restore it in `finally`.
+The check follows a receiver attribute or paired method calls on the same receiver.
+It compares the arguments used to restore the saved state. It skips exception handlers and extra cleanup steps.
+A shared context manager can own setup and restoration. This experimental check defaults to off.
+
+## repeated-property
+
+At least three properties in one class read and write matching string keys on the same backing attribute.
+The getter and setter must agree on the field type. The group must share that type.
+Each getter and setter contains one operation after its docstring.
+Consider a descriptor when it reduces code and retains public types and documentation. This experimental check defaults to off.
+
+## repeated-handler-chain
+
+Two functions try the same project functions in order. Each handler receives the same positional parameter slots across callers.
+Each caller returns the first result other than `None`. An exhausted chain returns `None`.
+The check skips truth tests, alternate fallbacks, extra operations, and exception handling.
+A single dispatch function can preserve the order and stop condition. This experimental check defaults to off.

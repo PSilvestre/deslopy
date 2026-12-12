@@ -20,6 +20,8 @@ use crate::limits::Limit;
 use crate::model::{File, FileId, ItemId, Model, NodeId, Reference};
 use crate::words::{counted, listed};
 
+pub(crate) use smells::experiments;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Lint {
     ModuleCycle,
@@ -42,10 +44,20 @@ pub(crate) enum Lint {
     ParallelHierarchy,
     WallOfText,
     TimeInTest,
+    RepeatedOperation,
+    DataClump,
+    UnusedReturn,
+    RepeatedTraversal,
+    RepeatedAdapter,
+    ConstructorFamily,
+    DataclassCopy,
+    RepeatedStateScope,
+    RepeatedProperty,
+    RepeatedHandlerChain,
 }
 
 impl Lint {
-    pub(crate) const ALL: [Lint; 20] = [
+    pub(crate) const ALL: [Lint; 30] = [
         Lint::ModuleCycle,
         Lint::Tangle,
         Lint::FieldLeak,
@@ -66,6 +78,16 @@ impl Lint {
         Lint::ParallelHierarchy,
         Lint::WallOfText,
         Lint::TimeInTest,
+        Lint::RepeatedOperation,
+        Lint::DataClump,
+        Lint::UnusedReturn,
+        Lint::RepeatedTraversal,
+        Lint::RepeatedAdapter,
+        Lint::ConstructorFamily,
+        Lint::DataclassCopy,
+        Lint::RepeatedStateScope,
+        Lint::RepeatedProperty,
+        Lint::RepeatedHandlerChain,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -89,6 +111,16 @@ impl Lint {
             Lint::CopiedOverride => "copied-override",
             Lint::ParallelHierarchy => "parallel-hierarchy",
             Lint::WallOfText => "wall-of-text",
+            Lint::RepeatedOperation => "repeated-operation",
+            Lint::DataClump => "data-clump",
+            Lint::UnusedReturn => "unused-return-value",
+            Lint::RepeatedTraversal => "repeated-traversal",
+            Lint::RepeatedAdapter => "repeated-adapter",
+            Lint::ConstructorFamily => "constructor-family",
+            Lint::DataclassCopy => "dataclass-copy",
+            Lint::RepeatedStateScope => "repeated-state-scope",
+            Lint::RepeatedProperty => "repeated-property",
+            Lint::RepeatedHandlerChain => "repeated-handler-chain",
             Lint::TimeInTest => "time-in-test",
         }
     }
@@ -123,18 +155,21 @@ pub(crate) struct Diagnostic {
     pub weight: usize,
 }
 
+/// Each client module's access sites and callers, with modules in scope first.
+pub(crate) type ClientSites = BTreeMap<(bool, String), Vec<(Location, String)>>;
+
 /// Why a report is a problem, drawn under its notes: the shape of what it
 /// found, at a size a reader takes in at once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Picture {
-    /// Members that know each other in a circle, from its cheapest tie: each
+    /// Members that know each other in a circle, from the suggested cut: each
     /// step's member knows the next step's, and the last step's the first's.
     /// `rest` says what of the whole the circle leaves out.
     Circle { steps: Vec<Step>, rest: Option<String> },
     /// A field, `owner`'s, and the modules whose code works on it, with how
     /// many places in each, most first; then what of its other fields is
     /// known outside, and what is kept.
-    Spread { owner: String, field: String, modules: Vec<(usize, String)>, others: Vec<String> },
+    Spread { owner: String, field: String, clients: ClientSites, others: Vec<String> },
     /// How many functions a module shows and hides, and each list it is
     /// learned by that is longer than a reader holds in mind.
     Lists { shown: usize, hidden: usize, lists: Vec<(String, usize)> },
@@ -164,10 +199,7 @@ pub(crate) fn check(model: &Model) -> Vec<Diagnostic> {
     diagnostics.extend(shallow::check(model, &graph));
     diagnostics.extend(layout::check(model));
     diagnostics.extend(prose::check(model));
-    diagnostics.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.key.cmp(&b.key)));
     diagnostics.extend(smells::check(model));
-    // A stable sort: in each lint, the order above stays.
-    diagnostics.sort_by_key(|diagnostic| diagnostic.lint);
     diagnostics
 }
 
@@ -177,7 +209,6 @@ struct Tie {
     items: BTreeSet<ItemId>,
     /// The items whose code holds them.
     holders: BTreeSet<ItemId>,
-    sites: BTreeSet<(String, u32)>,
     /// By each module it is written in, as its report counts them, its
     /// first site there.
     written: BTreeMap<NodeId, (String, u32)>,
@@ -193,9 +224,8 @@ impl Tie {
         let site = (path.clone(), reference.line);
         let first = self.written.entry(module).or_insert_with(|| site.clone());
         if site < *first {
-            *first = site.clone();
+            *first = site;
         }
-        self.sites.insert(site);
     }
 
     /// How many items it ties by: what cutting it takes.
@@ -204,7 +234,7 @@ impl Tie {
     }
 
     fn site(&self) -> Location {
-        let (file, line) = self.sites.first().expect("a tie has a site");
+        let (file, line) = self.written.values().min().expect("a tie has a site");
         Location { file: file.clone(), line: *line }
     }
 
@@ -248,10 +278,8 @@ fn names(model: &Model, items: &BTreeSet<ItemId>) -> Vec<String> {
 }
 
 /// What is reported of a circle of `members` `noun`s, by the ties between
-/// them, each by the names of the two it ties: where its cheapest tie is, a
-/// note for each tie, and a picture of the shortest circle through the
-/// cheapest. The ties of fewest items come first: they are the cheapest to
-/// cut.
+/// them. Draw the shortest circle through the first tie. Prefer a cheap tie that breaks
+/// a large group into smaller parts.
 fn circle_report(
     model: &Model,
     verb: &str,
@@ -260,11 +288,26 @@ fn circle_report(
     mut ties: Vec<((String, String), &Tie)>,
 ) -> (Option<Location>, Vec<String>, Picture) {
     ties.sort_by(|(a, tie_a), (b, tie_b)| (tie_a.cost(), a).cmp(&(tie_b.cost(), b)));
-    let mut notes: Vec<String> = ties
-        .iter()
-        .take(Limit::HeldInMind.get())
-        .map(|(names, tie)| tie.note(model, verb, names))
-        .collect();
+    let mut notes = Vec::new();
+    if members > Limit::HeldInMind.get()
+        && let Some((cut, largest)) = best_cut(&ties)
+    {
+        ties[..=cut].rotate_right(1);
+        let ((from, to), tie) = &ties[0];
+        let effect = match largest {
+            0 => "break every circle in this group".to_owned(),
+            n => format!(
+                "reduce the largest group of mutually dependent members from {members} to {n}"
+            ),
+        };
+        notes.push(format!(
+            "{}: removing the tie from `{from}` to `{to}` would {effect}",
+            clickable(&tie.site())
+        ));
+    }
+    notes.extend(
+        ties.iter().take(Limit::HeldInMind.get()).map(|(names, tie)| tie.note(model, verb, names)),
+    );
     if ties.len() > Limit::HeldInMind.get() {
         notes.push(format!("and {}", counted(ties.len() - Limit::HeldInMind.get(), "more tie")));
     }
@@ -287,6 +330,31 @@ fn circle_report(
     let rest = (!left_out.is_empty()).then(|| format!("not drawn: {}", left_out.join(", ")));
     let picture = Picture::Circle { steps, rest };
     (ties.first().map(|(_, tie)| tie.site()), notes, picture)
+}
+
+/// Of the ties in the report, the one whose removal leaves the smallest cyclic component.
+fn best_cut(ties: &[((String, String), &Tie)]) -> Option<(usize, usize)> {
+    let mut ids = BTreeMap::new();
+    let mut id = |name| {
+        let next = ids.len();
+        *ids.entry(name).or_insert(next)
+    };
+    let edges: Vec<_> = ties.iter().map(|((from, to), _)| (id(from), id(to))).collect();
+    let mut graph = vec![Vec::new(); ids.len()];
+    for &(from, to) in &edges {
+        graph[from].push(to);
+    }
+    edges
+        .iter()
+        .take(Limit::HeldInMind.get())
+        .enumerate()
+        .filter_map(|(cut, &(from, to))| {
+            graph[from].retain(|&target| target != to);
+            let largest = crate::graph::circles(&graph).iter().map(Vec::len).max().unwrap_or(0);
+            graph[from].push(to);
+            (largest < graph.len()).then_some((cut, largest))
+        })
+        .min_by_key(|&(cut, largest)| (largest, cut))
 }
 
 /// The shortest circle through the first of `ties`, each by the names of the

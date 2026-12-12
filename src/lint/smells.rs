@@ -1,22 +1,37 @@
 //! What the front end finds in the code itself. Each is reported where it is
 //! first written, with the line there.
 
-use std::cmp::Reverse;
-
 use super::{Diagnostic, Lint, Location, Picture, clickable, listed};
-use crate::model::{FileId, Finding, Model, Smell};
+use crate::model::{FileId, Model, Smell};
 
-/// A report of each finding in `scope`: by its places, the most first, then by key.
+pub(crate) fn experiments(enabled: impl Fn(Lint) -> bool) -> crate::model::Experiments {
+    [
+        Smell::RepeatedOperation,
+        Smell::DataClump,
+        Smell::UnusedReturn,
+        Smell::RepeatedTraversal,
+        Smell::RepeatedAdapter,
+        Smell::ConstructorFamily,
+        Smell::DataclassCopy,
+        Smell::RepeatedStateScope,
+        Smell::RepeatedProperty,
+        Smell::RepeatedHandlerChain,
+    ]
+    .into_iter()
+    .filter(|&smell| enabled(reported(smell).0))
+    .collect()
+}
+
+/// A report of each finding in scope.
 pub(super) fn check(model: &Model) -> Vec<Diagnostic> {
     let location = |(file, line): (FileId, u32)| Location {
         file: model.files[file.index()].path.clone(),
         line,
     };
-    let mut findings: Vec<&Finding> =
-        model.findings.iter().filter(|finding| model.in_scope(finding.module)).collect();
-    findings.sort_by_key(|&finding| (Reverse(finding.also.len()), &finding.key));
-    findings
-        .into_iter()
+    model
+        .findings
+        .iter()
+        .filter(|finding| model.in_scope(finding.module))
         .map(|finding| {
             let (lint, places, help) = reported(finding.smell);
             let also: Vec<String> =
@@ -71,6 +86,54 @@ fn reported(smell: Smell) -> (Lint, &'static str, &'static str) {
         Smell::CommentNoise => {
             (Lint::CommentNoise, "also at", "say in words what the code means, or why it is so")
         }
+        Smell::DataclassCopy => {
+            (Lint::DataclassCopy, "also at", "consider dataclasses.replace for the changed field")
+        }
+        Smell::RepeatedStateScope => (
+            Lint::RepeatedStateScope,
+            "also at",
+            "share a context manager that restores the saved value on every exit",
+        ),
+        Smell::RepeatedProperty => (
+            Lint::RepeatedProperty,
+            "also at",
+            "consider a shared descriptor that preserves field types and documentation",
+        ),
+        Smell::RepeatedHandlerChain => (
+            Lint::RepeatedHandlerChain,
+            "also at",
+            "share the ordered calls and stop at the first result other than None",
+        ),
+        Smell::RepeatedTraversal => (
+            Lint::RepeatedTraversal,
+            "the other sites are at",
+            "share an iterator that yields each node before it reads its children",
+        ),
+        Smell::RepeatedAdapter => (
+            Lint::RepeatedAdapter,
+            "the other sites are at",
+            "share the translation in one function, preserving its error handling",
+        ),
+        Smell::ConstructorFamily => (
+            Lint::ConstructorFamily,
+            "the other sites are at",
+            "select the constructors together and pass each caller the constructor it needs",
+        ),
+        Smell::RepeatedOperation => (
+            Lint::RepeatedOperation,
+            "the other clients are at",
+            "give the receiver one method for the shared operation",
+        ),
+        Smell::DataClump => (
+            Lint::DataClump,
+            "the values travel through",
+            "consider one value object for the group if the values describe one concept",
+        ),
+        Smell::UnusedReturn => (
+            Lint::UnusedReturn,
+            "the calls are at",
+            "check whether callers missed the result, or simplify the return while preserving side effects",
+        ),
         Smell::LiteralFlag => (
             Lint::LiteralFlag,
             "the calls that set it are at",

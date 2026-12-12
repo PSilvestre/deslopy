@@ -37,10 +37,7 @@ pub(super) fn candidate(
     items: &[Item],
     resolver: &Resolver<'_, '_>,
 ) -> Option<Candidate> {
-    let body = match &function.body[..] {
-        [Stmt::Expr(docstring), rest @ ..] if docstring.value.is_string_literal_expr() => rest,
-        body => body,
-    };
+    let body = ruff_python_ast::helpers::body_without_leading_docstring(&function.body);
     let names = names(&function.parameters);
     let receiver = names.first().copied().filter(|_| items[item.index()].parent.is_some());
     let call = match body {

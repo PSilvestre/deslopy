@@ -20,6 +20,8 @@ pub(crate) fn root(start: &Path) -> Result<PathBuf, Error> {
     root.map(Path::to_path_buf).ok_or_else(missing)
 }
 
+pub(crate) type Experiments = std::collections::BTreeSet<Smell>;
+
 /// The model of the project at `root`, whose `pyproject.toml` is `project`,
 /// with the Python environment that `python` names, if it names one, for a
 /// run on the package or module that `scope` names.
@@ -28,24 +30,34 @@ pub(crate) fn build(
     project: &toml::Table,
     python: Option<&Path>,
     scope: Option<&str>,
+    experiments: Experiments,
 ) -> Result<Model, Error> {
-    let mut model = from_python::build(root, project, python, scope)?;
-    model.readme = readme(&model.root);
+    let mut model = from_python::build(root, project, python, scope, experiments)?;
+    model.readme = readme(root, &mut model.complete);
     Ok(model)
 }
 
 /// The README that GitHub shows: the first of `.github/`, the root and `docs/` that has one.
-fn readme(root: &Path) -> Option<Document> {
+fn readme(root: &Path, complete: &mut bool) -> Option<Document> {
     [".github/README.md", "README.md", "docs/README.md"].into_iter().find_map(|path| {
-        let text = std::fs::read_to_string(root.join(path)).ok()?;
+        let text = match std::fs::read_to_string(root.join(path)) {
+            Ok(text) => text,
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("{}: {path}: {error}", crate::TOOL);
+                    *complete = false;
+                }
+                return None;
+            }
+        };
         Some(Document { path: path.to_owned(), text })
     })
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Model {
-    /// The project's directory, which holds its `pyproject.toml`.
-    pub root: PathBuf,
+    /// The run could read its inputs and dependencies.
+    pub complete: bool,
     pub tree: Tree,
     /// By [`FileId`].
     pub files: Vec<File>,
@@ -238,6 +250,16 @@ pub(crate) enum Smell {
     ParallelHierarchy,
     /// A test that waits for real time to pass, or reads the real clock.
     TimeInTest,
+    RepeatedOperation,
+    DataClump,
+    UnusedReturn,
+    RepeatedTraversal,
+    RepeatedAdapter,
+    ConstructorFamily,
+    DataclassCopy,
+    RepeatedStateScope,
+    RepeatedProperty,
+    RepeatedHandlerChain,
 }
 
 /// A function that adds nothing of its own.

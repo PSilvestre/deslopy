@@ -38,7 +38,7 @@ use ruff_python_ast::{CmpOp, Expr, ExprIf, Pattern, Stmt, StmtMatch};
 use ruff_text_size::{Ranged, TextSize};
 
 use super::definitions::{last_name, shape};
-use super::inherit::{Bases, bare, below, reached};
+use super::inherit::{Bases, bare, reached};
 use super::resolve::Resolver;
 use crate::limits::Limit;
 use crate::model::{FileId, Finding, ItemId, ItemKind, Model, NodeId, Smell};
@@ -241,7 +241,7 @@ impl Switches {
 
     /// A finding for each group of switches over the same kinds in two
     /// functions or more.
-    pub(super) fn settle(self, model: &Model) -> Vec<Finding> {
+    pub(super) fn settle(self, model: &Model, below: &Bases) -> Vec<Finding> {
         let mut tested: BTreeMap<(ItemId, u64), Vec<&Test>> = BTreeMap::new();
         for test in self.tests.iter().filter(|test| model.in_scope(test.module)) {
             tested.entry((test.function, test.subject)).or_default().push(test);
@@ -284,10 +284,9 @@ impl Switches {
             let texts = of(|kind| matches!(kind, Kind::Text(_)));
             strings.extend(switch(function, &texts, Limit::SwitchValues.get()));
         }
-        let below = below(&model.bases);
         let owner = |item: ItemId| Some(model.items[item.index()].owner);
         let families = topmost(families, &model.bases).into_iter().map(|(family, group)| {
-            let kinds = subclasses(family, model, &below);
+            let kinds = subclasses(family, model, below);
             (Smell::TypeSwitch, model.qualified(family), kinds, owner(family), group)
         });
         let enums = enums.into_iter().map(|(enumeration, group)| {

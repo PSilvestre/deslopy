@@ -1,0 +1,4 @@
+[tool.deslopy.lints]
+repeated-traversal = 'warn'
+repeated-adapter = 'warn'
+constructor-family = 'warn'

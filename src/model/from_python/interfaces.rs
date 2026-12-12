@@ -26,7 +26,7 @@ use ruff_python_ast::{Expr, Stmt, StmtClassDef};
 use ty_python_semantic::types::Type;
 
 use super::definitions::{base_class, decorated, dunder, last_name};
-use super::inherit::{bare, below, reached};
+use super::inherit::{Bases, bare, reached};
 use super::resolve::Resolver;
 use crate::model::{FileId, Finding, ItemId, Model, NodeId, Smell};
 
@@ -105,9 +105,9 @@ pub(super) fn find<'db>(
     classes: &[Class],
     model: &Model,
     instances: &Instances<'db>,
+    below: &Bases,
     assignable: impl Fn(Type<'db>, Type<'db>) -> bool,
 ) -> Vec<Finding> {
-    let below = below(&model.bases);
     let interfaces: HashSet<ItemId> = (classes.iter())
         .filter(|class| class.interface || class.protocol)
         .map(|class| class.item)
@@ -131,7 +131,7 @@ pub(super) fn find<'db>(
         classes.iter().map(|class| (class.item, class.at)).collect();
     let implementations = |interface: &Class| -> Vec<ItemId> {
         if !interface.protocol {
-            let below = reached(&below, interface.item).into_iter();
+            let below = reached(below, interface.item).into_iter();
             return below.filter(|class| !interfaces.contains(class)).collect();
         }
         let Some(&protocol @ Type::ProtocolInstance(_)) = instances.0.get(&interface.item) else {

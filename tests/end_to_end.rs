@@ -3,6 +3,7 @@
 //! `tests/variants/<family>/<variant>`, each holding only the files it
 //! changes: restructurings that must report the same keys, and a fix.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -152,7 +153,7 @@ fn sarif_output_describes_every_lint() {
     assert_eq!(value["version"], "2.1.0");
     let driver = &value["runs"][0]["tool"]["driver"];
     assert_eq!(driver["name"], TOOL);
-    assert_eq!(driver["rules"].as_array().unwrap().len(), 20);
+    assert_eq!(driver["rules"].as_array().unwrap().len(), 30);
     assert_eq!(value["runs"][0]["results"], serde_json::json!([]));
 }
 
@@ -174,20 +175,25 @@ fn sarif_output_locates_each_step_of_a_circle() {
 }
 
 #[test]
-fn a_leaked_attribute_leaks_however_it_is_reached_and_not_once_the_class_does_the_work() {
+fn field_findings_show_each_clients_share_of_an_owners_fields() {
     let run_queue = run(&project("field_leak", None, "field_leak"), &[]);
     assert_eq!(run_queue.code, Some(1));
-    assert!(run_queue.stdout.contains(
-        "error[field-leak]: `RunQueue.items` is known outside `RunQueue`: 5 places in 2 modules"
-    ));
-    // `backlog` and `drained` only read `head`, a number; the test writes `limit`, and is no one.
-    assert!(run_queue.stdout.contains(
-        "    runqueue.queue.ring.RunQueue\n\
-         \x20     items ◀━┳━ 3  runqueue.sched.policy\n\
-         \x20             ┗━ 2  runqueue.sched.report\n\
-         \x20     also known outside: head\n\
-         \x20     kept: limit\n"
-    ));
+    assert!(
+        run_queue
+            .stdout
+            .contains("2 fields of `runqueue.queue.ring.RunQueue` used by 2 client modules")
+    );
+    assert!(run_queue.stdout.contains("  runqueue.sched.policy\n    items — 3 of 5 access sites"));
+    assert!(run_queue.stdout.contains("  runqueue.sched.report\n    items — 2 of 5 access sites"));
+    assert!(
+        run_queue
+            .stdout
+            .contains("src/runqueue/sched/report.py:5:1 `runqueue.sched.report.backlog`")
+    );
+}
+
+#[test]
+fn a_leaked_attribute_leaks_however_it_is_reached_and_not_once_the_class_does_the_work() {
     let leaked = [
         "field-leak runqueue.queue.ring.RunQueue.head",
         "field-leak runqueue.queue.ring.RunQueue.items",
@@ -209,7 +215,7 @@ fn a_leaked_attribute_leaks_however_it_is_reached_and_not_once_the_class_does_th
     assert_eq!(variant_keys("field_leak", Some("values")), leaked);
     // A subclass that assigns an attribute again has no attribute of its own.
     let subclassed = run(&project("field_leak", Some("subclassed"), "subclassed"), &[]);
-    assert!(subclassed.stdout.contains("`RunQueue.items` is known outside `RunQueue`: 6 places"));
+    assert!(subclassed.stdout.contains("items — 1 of 6 access sites"));
     // The work moved into the class and a subclass; reading a number is no leak.
     assert_eq!(variant_keys("field_leak", Some("real")), Vec::<String>::new());
 }
@@ -227,7 +233,7 @@ fn a_class_guards_what_its_methods_keep_in_step_with_what_it_keeps() {
 #[test]
 fn the_modules_that_define_a_class_or_a_subclass_of_it_are_inside() {
     let inside = run(&project("field_leak", Some("inside"), "inside"), &[]);
-    assert!(inside.stdout.contains("`RunQueue.items` is known outside `RunQueue`: 5 places"));
+    assert!(inside.stdout.contains("items — 3 of 5 access sites"));
     assert_eq!(variant_keys("field_leak", Some("inside")), [HEAD, ITEMS]);
 }
 
@@ -406,6 +412,32 @@ fn a_tangle_stays_one_however_it_is_laid_out_until_it_is_untied() {
     let ring_key = "tangle boot.ring.A,boot.ring.B,boot.ring.C,boot.ring.D,\
                     boot.ring.E,boot.ring.F,boot.ring.G,boot.ring.H";
     assert_eq!(keys(&ring), [cycle, tasks_and_timers, ring_key]);
+    assert!(result.stdout.contains("removing the tie from `boot.ring.A` to `boot.ring.B` would break every circle in this group"));
+    let path = ring.join("src/boot/ring.py");
+    let opened = std::fs::read_to_string(&path).unwrap().replace("next: B | None", "next: object");
+    std::fs::write(path, opened).unwrap();
+    assert_eq!(keys(&ring), [cycle, tasks_and_timers]);
+}
+
+#[test]
+fn a_large_tangle_points_at_the_cut_that_breaks_its_circles() {
+    let root = project("tangle", Some("ring"), "ring-with-shortcut");
+    let path = root.join("src/boot/ring.py");
+    let code =
+        std::fs::read_to_string(&path).unwrap().replace("class A:", "class A:\n    shortcut: C");
+    std::fs::write(&path, &code).unwrap();
+    let report = run(&root, &["boot.ring", "--json"]);
+    let json: serde_json::Value = serde_json::from_str(&report.stdout).unwrap();
+    let tangle = &json["diagnostics"][0];
+    let cut = code.lines().position(|line| line.contains("next: D | None")).unwrap() + 1;
+    assert_eq!(tangle["line"], cut);
+    assert!(tangle["notes"].as_array().unwrap().iter().any(|note| {
+        note.as_str()
+            .unwrap()
+            .contains("from `boot.ring.C` to `boot.ring.D` would break every circle")
+    }));
+    std::fs::write(path, code.replace("next: D | None", "next: object")).unwrap();
+    assert_eq!(run(&root, &["boot.ring"]).code, Some(0));
 }
 
 #[test]
@@ -556,6 +588,19 @@ fn paid_debt_fails_until_its_line_goes_and_a_fixed_exception_is_named() {
 }
 
 #[test]
+fn sarif_names_the_fixed_entry_that_fails_the_check() {
+    let project = project("clean", None, "sarif-fixed");
+    std::fs::write(project.join("debt"), ITEMS).unwrap();
+    let sarif = run(&project, &["--baseline", "debt", "--sarif"]);
+    assert_eq!(sarif.code, Some(1));
+    let value: serde_json::Value = serde_json::from_str(&sarif.stdout).unwrap();
+    let fixed = &value["runs"][0]["results"][0];
+    assert_eq!(fixed["ruleId"], "fixed-baseline-entry");
+    assert_eq!(fixed["level"], "error");
+    assert!(fixed["message"]["text"].as_str().unwrap().contains(ITEMS));
+}
+
+#[test]
 fn a_check_of_one_package_names_no_entry_fixed_and_writes_no_baseline() {
     // It sees only the package's own findings. A baseline of them would drop the others' debt.
     let (project, allow, baseline) = listed("baseline-scoped");
@@ -686,6 +731,10 @@ fn a_guard_of_an_import_that_the_project_requires_is_over_validation() {
     // Of its environment, a distribution whose module has another name.
     let project = project("smells", Some("import_guard"), "import-guard");
     let site_packages = project.join(".venv/lib/python3.12/site-packages");
+    let attrs = site_packages.join("attrs-1.0.dist-info");
+    std::fs::create_dir_all(&attrs).unwrap();
+    std::fs::write(attrs.join("METADATA"), "Name: attrs\n").unwrap();
+    std::fs::write(attrs.join("RECORD"), "attrs/__init__.py,,\n").unwrap();
     let distribution = site_packages.join("py_yaml-6.0.dist-info");
     std::fs::create_dir_all(&distribution).unwrap();
     std::fs::write(project.join(".venv/pyvenv.cfg"), "home = /usr/bin\nversion = 3.12.0\n")
@@ -1043,26 +1092,27 @@ fn a_report_shows_the_errors_that_matter_most_and_full_shows_them_all() {
     let readme = tests.join("variants/smells/wall_of_text/README.md");
     std::fs::copy(readme, project.join("README.md")).unwrap();
     let mut pyproject = std::fs::read_to_string(project.join("pyproject.toml")).unwrap();
-    pyproject.push_str("\n[tool.deslopy.limits]\nshown = 2\n");
+    pyproject.push_str("\n[tool.deslopy.limits]\nshown = 1\n");
     std::fs::write(project.join("pyproject.toml"), pyproject).unwrap();
 
     // `items` is known in 5 places, and `head` in 1: the larger comes first.
     let top = run(&project, &[]);
     assert_eq!(top.code, Some(1));
-    let items = top.stdout.find("error[field-leak]: `RunQueue.items`").unwrap();
-    let head = top.stdout.find("error[field-leak]: `RunQueue.head`").unwrap();
+    let items =
+        top.stdout.find("error[field-leak]: 2 fields of `runqueue.queue.ring.RunQueue`").unwrap();
+    let head = top.stdout.find("    head — 1 access site").unwrap();
     assert!(items < head);
     assert!(!top.stdout.contains("warning["));
     assert!(top.stdout.ends_with(
-        "note: these are the 2 of 7 reports that matter most: `--full` shows all\n\
+        "note: showing 1 of 6 ranked reports. Use `--full` to see all.\n\
          deslopy: 2 errors, 5 warnings, well done!\n"
     ));
 
     let full = run(&project, &["--full"]);
     assert_eq!(full.code, Some(1));
     assert_eq!(full.stdout.matches("warning[wall-of-text]").count(), 5);
-    assert!(full.stdout.find("warning[").unwrap() > full.stdout.find("RunQueue.head").unwrap());
-    assert!(!full.stdout.contains("matter most"));
+    assert!(full.stdout.find("warning[").unwrap() > full.stdout.find("    head —").unwrap());
+    assert!(!full.stdout.contains("ranked reports"));
     let json = run(&project, &["--full", "--json"]);
     assert!(json.stderr.contains("'--full' and '--json' cannot be given together"));
 }
@@ -1080,6 +1130,9 @@ fn a_dependency_that_the_environment_does_not_hold_is_named_with_how_to_name_ano
          `left-pad`"
     ));
     assert!(missing.stderr.contains("install the project's dependencies there, or name another"));
+
+    assert_eq!(run(&project, &["--update-baseline", "debt"]).code, Some(2));
+    assert!(!project.join("debt").exists());
 
     // An environment that holds it, outside the project's `.venv`.
     let environment = project.join("envs/main");
@@ -1107,7 +1160,30 @@ fn a_file_that_does_not_parse_is_named_and_the_others_are_read() {
     let result = run(&project, &[]);
     assert!(result.stderr.contains("deslopy: src/runqueue/broken.py:1:"), "{}", result.stderr);
     assert!(result.stderr.contains("cannot parse: "));
-    assert!(result.stdout.contains("error[field-leak]: `RunQueue.items`"));
+    assert!(
+        result.stdout.contains("error[field-leak]: 2 fields of `runqueue.queue.ring.RunQueue`")
+    );
+}
+
+#[test]
+fn an_incomplete_scan_keeps_the_baseline() {
+    let root = project("module_cycle", None, "incomplete-baseline");
+    let baseline = root.join("debt");
+    assert_eq!(run(&root, &["--update-baseline", "debt"]).code, Some(0));
+    let debt = std::fs::read(&baseline).unwrap();
+    let socket = root.join("src/net/socket.py");
+    std::fs::write(&socket, "def broken(:\n").unwrap();
+    let partial = run(&root, &["--baseline", "debt", "--json"]);
+    let report: serde_json::Value = serde_json::from_str(&partial.stdout).unwrap();
+    assert_eq!(report["baseline"]["fixed"], serde_json::json!([]));
+    let update = run(&root, &["--update-baseline", "debt"]);
+    assert_eq!(update.code, Some(2));
+    assert_eq!(std::fs::read(&baseline).unwrap(), debt);
+    std::fs::rename(socket, root.join("test_socket.py")).unwrap();
+    let test = run(&root, &["--update-baseline", "debt"]);
+    assert_eq!(test.code, Some(2));
+    assert!(test.stderr.contains("test_socket.py:1:"));
+    assert_eq!(std::fs::read(baseline).unwrap(), debt);
 }
 
 #[test]
@@ -1143,7 +1219,7 @@ fn in_each_lint_the_code_that_changes_most_comes_first_and_the_history_follows_r
     let result = run(&project, &[]);
     // `Pool.free` is known in one place, but its code changed most; a pure rename changes none.
     let at = |text: &str| result.stdout.find(text).unwrap();
-    assert!(at("`Pool.free` is known outside") < at("`RunQueue.items` is known outside"));
+    assert!(at("`Pool.free` is known outside") < at("2 fields of `runqueue.queue.ring.RunQueue`"));
     assert!(result.stdout.contains(
         "  --> src/runqueue/drain.py:5:1\n  = note: the history: 4 commits of the last 12 months \
          changed its code, 1 of them in 2 or more of its 2 modules\n"
@@ -1152,4 +1228,282 @@ fn in_each_lint_the_code_that_changes_most_comes_first_and_the_history_follows_r
         "= note: the history: 1 commit of the last 12 months changed its code, 1 of them in 2 or \
          more of its 3 modules"
     ));
+}
+
+const EXPERIMENTS: [(&str, &str); 3] = [
+    ("repeated-operation", "shop.catalog.Catalog.stock then shop.catalog.Catalog.set_stock"),
+    ("data-clump", "shop.cart.pack(width, height, depth)"),
+    ("unused-return-value", "shop.box._record(return)"),
+];
+
+fn experimental_findings(project: &Path) -> Vec<serde_json::Value> {
+    chosen_findings(project, &EXPERIMENTS.map(|(rule, _)| rule))
+}
+
+fn chosen_findings(project: &Path, rules: &[&str]) -> Vec<serde_json::Value> {
+    let output = run(project, &["--json"]);
+    assert_ne!(output.code, Some(2), "{}", output.stderr);
+    let report: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+    report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| rules.iter().any(|rule| d["lint"] == *rule))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn experimental_checks_run_only_when_selected() {
+    let project = project("experiments", None, "experimental-levels");
+    assert_eq!(experimental_findings(&project), [] as [serde_json::Value; 0]);
+    for (rule, key) in EXPERIMENTS {
+        std::fs::write(
+            project.join("pyproject.toml"),
+            format!("[tool.deslopy.lints]\n{rule} = 'warn'\n"),
+        )
+        .unwrap();
+        let selected = experimental_findings(&project);
+        assert_eq!(selected.len(), 1, "{rule}");
+        assert_eq!(selected[0]["key"], key);
+        assert_eq!(selected[0]["level"], "warning");
+    }
+}
+
+#[test]
+fn experimental_checks_clear_when_the_interfaces_change() {
+    let fixed = project("experiments", Some("fixed"), "experimental-fixed");
+    assert_eq!(experimental_findings(&fixed), [] as [serde_json::Value; 0]);
+}
+
+#[test]
+fn experimental_checks_skip_different_operations_changed_values_and_external_callers() {
+    let controls = project("experiments", Some("controls"), "experimental-controls");
+    assert_eq!(experimental_findings(&controls), [] as [serde_json::Value; 0]);
+}
+
+#[test]
+fn repeated_operations_can_span_adjacent_statements() {
+    let adjacent = project("experiments", Some("adjacent"), "experimental-adjacent");
+    let findings = experimental_findings(&adjacent);
+    assert!(findings.iter().any(|d| d["key"] == EXPERIMENTS[0].1));
+}
+
+const PATTERNS: [&str; 3] = ["repeated-traversal", "repeated-adapter", "constructor-family"];
+
+#[test]
+fn pattern_rules_report_matching_sites_only_when_selected() {
+    let project = project("patterns", None, "pattern-options");
+    assert_eq!(chosen_findings(&project, &PATTERNS), [] as [serde_json::Value; 0]);
+    for (rule, pair) in PATTERNS.into_iter().zip([
+        ["tree.Node.mark", "tree.Node.set_depth"],
+        ["wire.load_message", "wire.load_attachment"],
+        ["backends.reader", "backends.writer"],
+    ]) {
+        std::fs::write(
+            project.join("pyproject.toml"),
+            format!("[tool.deslopy.lints]\n{rule} = 'warn'\n"),
+        )
+        .unwrap();
+        let hits = chosen_findings(&project, &PATTERNS);
+        assert_eq!(hits.len(), 1, "{rule}");
+        assert_eq!(hits[0]["lint"], rule);
+        assert!(hits[0]["message"].as_str().unwrap().starts_with("2 functions "), "{hits:?}");
+        let key = hits[0]["key"].as_str().unwrap();
+        assert!(pair.iter().all(|name| key.contains(name)), "{key}");
+    }
+}
+
+#[test]
+fn sharing_the_iterator_adapter_and_constructor_table_clears_the_findings() {
+    let project = project("patterns", Some("fixed"), "pattern-fixes");
+    assert_eq!(chosen_findings(&project, &PATTERNS), [] as [serde_json::Value; 0]);
+}
+
+#[test]
+fn a_shared_adapter_is_visible_from_either_client_module() {
+    let project = project("patterns", Some("typed_adapter"), "pattern-adapter-scope");
+    let mut keys = Vec::new();
+    for module in ["send", "receive"] {
+        let result = run(&project, &[module, "--json"]);
+        let report: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+        let hits: Vec<_> = report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|d| d["lint"] == "repeated-adapter")
+            .collect();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["file"], format!("{module}.py"));
+        assert!(hits[0]["message"].as_str().unwrap().starts_with("2 functions "));
+        keys.push(hits[0]["key"].clone());
+    }
+    assert_eq!(keys[0], keys[1]);
+}
+
+#[test]
+fn reordering_pattern_methods_preserves_baselines_and_report_keys() {
+    let root = project("patterns", None, "pattern-method-order");
+    std::fs::write(
+        root.join("pyproject.toml"),
+        "[tool.deslopy.lints]\nrepeated-traversal='warn'\n",
+    )
+    .unwrap();
+    let key = |root: &Path| {
+        chosen_findings(root, &["repeated-traversal"])[0]["key"].as_str().unwrap().to_owned()
+    };
+    let original = key(&root);
+    let (names, detail) = original.split_once(": ").unwrap();
+    let (first, second) = names.split_once(", ").unwrap();
+    let legacy = format!("repeated-traversal {second}, {first}: {detail}");
+    std::fs::write(root.join("baseline"), legacy).unwrap();
+    let path = root.join("tree.py");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let mut methods: Vec<_> = source.split("\n    def ").collect();
+    methods.swap(1, 2);
+    std::fs::write(path, methods.join("\n    def ")).unwrap();
+    assert_eq!(key(&root), original);
+    let result = run(&root, &["--json", "--baseline", "baseline"]);
+    let report: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(report["baseline"]["covered"], 1);
+    assert_eq!(report["baseline"]["fixed"], serde_json::json!([]));
+}
+
+const PYTHON_PATTERNS: [&str; 4] =
+    ["dataclass-copy", "repeated-state-scope", "repeated-property", "repeated-handler-chain"];
+
+fn choose_rules(project: &Path, rules: &[&str]) {
+    let mut config = String::from("[tool.deslopy.lints]\n");
+    for rule in rules {
+        writeln!(config, "{rule} = 'warn'").unwrap();
+    }
+    std::fs::write(project.join("pyproject.toml"), config).unwrap();
+}
+
+#[test]
+fn python_patterns_only_run_when_selected() {
+    let root = project("python_patterns", None, "python-pattern-levels");
+    assert_eq!(chosen_findings(&root, &PYTHON_PATTERNS), [] as [serde_json::Value; 0]);
+    for (rule, detail) in PYTHON_PATTERNS.into_iter().zip([
+        "Draft.stamp",
+        "self.mode",
+        "depth, height, width",
+        "forms.cache(arg1), forms.lookup(arg1)",
+    ]) {
+        choose_rules(&root, &[rule]);
+        let hits = chosen_findings(&root, &PYTHON_PATTERNS);
+        assert_eq!(hits.len(), 1, "{rule}: {hits:?}");
+        assert_eq!(hits[0]["lint"], rule);
+        assert_eq!(hits[0]["level"], "warning");
+        assert!(hits[0]["key"].as_str().unwrap().contains(detail), "{hits:?}");
+    }
+}
+
+#[test]
+fn shared_python_implementations_clear_the_four_findings() {
+    let root = project("python_patterns", Some("shared"), "python-pattern-fixes");
+    choose_rules(&root, &PYTHON_PATTERNS);
+    assert_eq!(chosen_findings(&root, &PYTHON_PATTERNS), [] as [serde_json::Value; 0]);
+}
+
+#[test]
+fn python_patterns_require_matching_behavior() {
+    let root = project("python_patterns", None, "python-pattern-controls");
+    let file = root.join("forms.py");
+    let source = std::fs::read_to_string(&file).unwrap();
+    for (rule, old, new) in [
+        (
+            "dataclass-copy",
+            "    stamp: str = \"\"",
+            "    stamp: str = \"\"\n\n    def __post_init__(self):\n        print(self)",
+        ),
+        ("dataclass-copy", "version=version, stamp=str(draft)", "stamp=str(draft)"),
+        ("dataclass-copy", "draft = Draft(name, version", "draft = Draft(name.upper(), version"),
+        ("repeated-state-scope", "self.mode = saved", "self.mode = mode"),
+        ("repeated-state-scope", "self.mode = mode", "self.mode = str(mode)"),
+        (
+            "repeated-property",
+            "return self.values[\"width\"]",
+            "return self.values.get(\"width\", 80)",
+        ),
+        ("repeated-property", "def height(self, value: int)", "def height(self, value: str)"),
+        ("repeated-handler-chain", "if found is not None:", "if found:"),
+        ("repeated-handler-chain", "found = lookup(query)", "found = cache(query)"),
+        (
+            "repeated-handler-chain",
+            "return found\n    return None",
+            "return found\n    return False",
+        ),
+    ] {
+        assert!(source.contains(old));
+        std::fs::write(&file, source.replace(old, new)).unwrap();
+        choose_rules(&root, &[rule]);
+        assert!(chosen_findings(&root, &PYTHON_PATTERNS).is_empty(), "{rule}: {new}");
+    }
+}
+
+#[test]
+fn python_patterns_compare_restored_arguments_and_handler_order() {
+    let root = project("python_patterns", None, "python-pattern-protocols");
+    choose_rules(&root, &["repeated-state-scope", "repeated-handler-chain"]);
+    let file = root.join("forms.py");
+    let source = std::fs::read_to_string(&file).unwrap()
+        .replace("= self.mode", "= self.window.size()")
+        .replace("self.mode = mode", "self.window.resize(mode, mode)")
+        .replace("self.mode = previous", "self.window.resize(previous['width'], previous['height'])")
+        .replace("self.mode = saved", "self.window.resize(saved['width'], saved['height'])")
+        .replace("found = lookup(query)\n    if found is not None:\n        return found\n    return None", "return lookup(query)");
+    std::fs::write(&file, &source).unwrap();
+    assert_eq!(chosen_findings(&root, &PYTHON_PATTERNS).len(), 2);
+    let controls = source
+        .replace("saved['width'], saved['height']", "saved['height'], saved['width']")
+        .replace("cache(query)", "lookup(query)")
+        .replace("return lookup(query)", "return cache(query)");
+    std::fs::write(&file, controls).unwrap();
+    assert_eq!(chosen_findings(&root, &PYTHON_PATTERNS), [] as [serde_json::Value; 0]);
+}
+
+#[test]
+fn a_field_report_measures_progress_while_the_field_still_leaks() {
+    let before = project("field_groups", None, "field-group-before");
+    let after = project("field_groups", Some("shared"), "field-group-after");
+    let first = run(&before, &[]);
+    let second = run(&after, &[]);
+    for output in [&first, &second] {
+        assert_eq!(output.code, Some(1));
+        assert_eq!(output.stdout.matches("error[field-leak]").count(), 1, "{}", output.stdout);
+        assert!(
+            output.stdout.contains("2 fields of `block.Block` used by 1 client module\n  writer\n")
+        );
+        assert!(output.stdout.contains("outputs — 1 access site"));
+        assert!(output.stdout.contains("deslopy: 2 errors"));
+    }
+    assert!(first.stdout.contains("slices — 6 access sites"));
+    assert!(first.stdout.contains("and 1 more place"));
+    assert!(second.stdout.contains("slices — 2 access sites"));
+}
+
+#[test]
+fn full_field_groups_include_each_access_site() {
+    let before = project("field_groups", None, "field-group-full");
+    let full = run(&before, &["--full"]);
+    assert!(!full.stdout.contains("more place"));
+    assert!(full.stdout.contains("writer.py:18:1 `writer.output`"));
+    assert_eq!(full.stdout.matches("--> writer.py:18:1").count(), 2);
+}
+
+#[test]
+fn field_groups_keep_individual_keys_and_baseline_entries() {
+    let before = project("field_groups", None, "field-group-keys");
+    let after = project("field_groups", Some("shared"), "field-group-debt");
+    let keys = keys(&before);
+    assert_eq!(keys, ["field-leak block.Block.outputs", "field-leak block.Block.slices"]);
+    let sarif = run(&after, &["--sarif"]);
+    let report: serde_json::Value = serde_json::from_str(&sarif.stdout).unwrap();
+    assert_eq!(report["runs"][0]["results"].as_array().unwrap().len(), 2);
+    std::fs::write(after.join("debt"), "field-leak block.Block.slices\n").unwrap();
+    let remaining = run(&after, &["--baseline", "debt"]);
+    assert!(!remaining.stdout.contains("fields of"));
+    assert!(remaining.stdout.contains("`Block.outputs` is known outside"));
+    assert!(remaining.stdout.contains("1 error; 1 in the baseline"));
 }

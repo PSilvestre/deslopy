@@ -18,7 +18,6 @@ use std::process::ExitCode;
 
 use allow::List;
 use levels::{Level, Levels};
-use limits::Limit;
 
 pub const TOOL: &str = env!("CARGO_BIN_NAME");
 
@@ -211,18 +210,27 @@ fn run(options: Options) -> Result<bool, Error> {
     let allow = options.allow.as_deref().map(List::allow).transpose()?;
     let baseline = options.baseline.as_deref().map(List::baseline).transpose()?;
     let scope = options.scope.as_deref();
-    let mut model = model::build(&root, &project, options.python.as_deref(), scope)?;
+    let experiments = lint::experiments(|lint| levels.of(lint) != Level::Off);
+    let mut model = model::build(&root, &project, options.python.as_deref(), scope, experiments)?;
     let history = log.read(&mut model)?;
     let mut all = lint::check(&model);
     all.retain(|diagnostic| levels.of(diagnostic.lint) != Level::Off);
     if let Some(history) = &history {
         history.weigh(&model, &mut all);
     }
-    // A stable sort: errors first, the order of the lints, and in each lint the code that changes
-    // most. Equals keep the order of the lint.
-    all.sort_by_key(|d| (levels.of(d.lint), d.lint, Reverse(d.weight)));
+    all.sort_by(|a, b| {
+        let rank =
+            |d: &lint::Diagnostic| (levels.of(d.lint), d.lint, Reverse(d.weight), Reverse(d.size));
+        rank(a).cmp(&rank(b)).then_with(|| a.key.cmp(&b.key))
+    });
 
     if let Some(path) = options.update_baseline {
+        if !model.complete {
+            return Err(Error::new(format!(
+                "incomplete scan: cannot write baseline {}",
+                path.display()
+            )));
+        }
         let debt: Vec<&lint::Diagnostic> =
             all.iter().filter(|d| !allow.as_ref().is_some_and(|allow| allow.covers(d))).collect();
         let count = allow::write_baseline(&path, &debt)?;
@@ -230,18 +238,15 @@ fn run(options: Options) -> Result<bool, Error> {
         return Ok(true);
     }
     let mut reported = all;
-    // A check of one package sees only its own findings: it can not tell which entries are fixed.
-    let whole = scope.is_none();
+    // Only a complete project scan shows which entries are fixed.
+    let whole = scope.is_none() && model.complete;
     let allowed = allow.map(|allow| allow.sift(&mut reported, whole));
     let debt = baseline.map(|baseline| baseline.sift(&mut reported, whole));
     let passed = format::Passed { allowed, debt };
     let out = match options.format {
-        OutputFormat::Text => {
-            let shown = if options.full { usize::MAX } else { Limit::Shown.get() };
-            format::render(&reported, shown, &levels, &passed)
-        }
+        OutputFormat::Text => format::render(&reported, options.full, &levels, &passed),
         OutputFormat::Json => format::render_json(&reported, &levels, &passed),
-        OutputFormat::Sarif => format::render_sarif(&reported, &levels),
+        OutputFormat::Sarif => format::render_sarif(&reported, &levels, &passed),
     };
     print!("{out}");
     Ok(format::passes(&reported, &levels, &passed))

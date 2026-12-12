@@ -80,11 +80,11 @@ impl Required {
     }
 }
 
-/// Tells the user when `environment` does not hold what `required` requires.
-pub(super) fn warn(required: &Required, environment: Option<&PythonEnvironment>) {
+/// Reports missing requirements and returns whether the environment holds them all.
+pub(super) fn available(required: &Required, environment: Option<&PythonEnvironment>) -> bool {
     let missing = &required.missing;
     if missing.is_empty() {
-        return;
+        return true;
     }
     let names: Vec<String> = missing.iter().map(|name| format!("`{name}`")).collect();
     let count = counted(missing.len(), "distribution");
@@ -106,6 +106,7 @@ pub(super) fn warn(required: &Required, environment: Option<&PythonEnvironment>)
     eprintln!(
         "{TOOL}: {read}: install the project's dependencies there, or name another with `--python`"
     );
+    false
 }
 
 /// What a distribution installs beside its modules: its metadata, its data

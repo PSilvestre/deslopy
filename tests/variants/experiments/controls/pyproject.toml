@@ -1,0 +1,4 @@
+[tool.deslopy.lints]
+repeated-operation = 'warn'
+data-clump = 'warn'
+unused-return-value = 'warn'

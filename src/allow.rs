@@ -95,7 +95,9 @@ fn entries(text: &str, path: &Path, reasons: bool) -> Result<BTreeSet<Entry>, Er
             continue;
         }
         let entry = trimmed.split_once(' ').and_then(|(lint, key)| {
-            Some((Lint::parse(lint)?, key.trim().to_owned())).filter(|(_, key)| !key.is_empty())
+            let lint = Lint::parse(lint)?;
+            let key = key.trim();
+            (!key.is_empty()).then(|| (lint, entry_key(lint, key)))
         });
         let entry = entry.ok_or_else(|| invalid(index + 1, "invalid entry"))?;
         if reasons && !reason {
@@ -107,6 +109,18 @@ fn entries(text: &str, path: &Path, reasons: bool) -> Result<BTreeSet<Entry>, Er
         entries.insert(entry);
     }
     Ok(entries)
+}
+
+/// A pattern identifies its functions as a set. Lists can name them in source order.
+fn entry_key(lint: Lint, key: &str) -> String {
+    if matches!(lint, Lint::RepeatedTraversal | Lint::RepeatedAdapter | Lint::ConstructorFamily)
+        && let Some((functions, detail)) = key.split_once(": ")
+    {
+        let mut names: Vec<_> = functions.split(", ").collect();
+        names.sort_unstable();
+        return format!("{}: {detail}", names.join(", "));
+    }
+    key.to_owned()
 }
 
 /// Whether the entry `lint key` allows `diagnostic`. Shrinking an allowed

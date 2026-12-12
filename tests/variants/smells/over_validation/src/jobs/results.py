@@ -1,4 +1,8 @@
-def first(jobs: list[str]) -> str | None:
+from contextlib import suppress
+from typing import Optional as Maybe
+
+
+def first(jobs: list[str]) -> "Maybe[str]":
     if jobs:
         return jobs[0]
     raise ValueError("no jobs")
@@ -18,3 +22,19 @@ def report(jobs: list[str]) -> None:
     if head is not None:
         print(head)
     print(named({}, "a"), last(jobs))
+
+
+def elements() -> "tuple[str | None, ...]":
+    return (None,)
+
+
+def size(raw: str) -> int | None:
+    with suppress(ValueError):
+        return int(raw)
+
+
+def use(names: "tuple[str | None, ...]") -> None:
+    print(names, size("unknown"))
+
+
+use(elements())

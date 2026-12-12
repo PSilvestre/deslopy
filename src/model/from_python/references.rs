@@ -111,7 +111,12 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'a, '_, '_> {
                         self.found.candidates.push((item, candidate));
                     }
                     let at = (self.module.id, self.module.node);
-                    self.found.seen.signature(function, item, at, self.resolver);
+                    self.found.seen.signature(
+                        function,
+                        (item, self.module.items),
+                        at,
+                        self.resolver,
+                    );
                 }
                 item
             }
@@ -162,6 +167,7 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'a, '_, '_> {
                 self.found.seen.probe(call, class, place, resolver);
             }
             Expr::StringLiteral(string) => {
+                self.found.seen.outside_use(string.value.to_str());
                 if let Some((annotation, model)) = self.resolver.annotation(string) {
                     let resolver = self.resolver.within(&model);
                     let mut walk = Walk {

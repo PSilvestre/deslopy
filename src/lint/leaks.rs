@@ -27,7 +27,7 @@
 //! own class guards it, so it is no leak; but the code depends on how the
 //! holder is put together, and it can take the part as its parameter.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{Diagnostic, Lint, Location, Picture, clickable, counted, files_where, listed};
 use crate::graph::{Graph, ThingId, Use};
@@ -218,10 +218,9 @@ fn diagnostic(
 ) -> Diagnostic {
     let tree = &model.tree;
     // By whether it is outside the scope, and where: each site, and its user.
-    let mut sites: BTreeMap<(bool, Location), String> = BTreeMap::new();
+    let mut sites: BTreeMap<(bool, Location), (NodeId, String)> = BTreeMap::new();
     let home = graph.things[thing.index()].home;
     let mut files = files_where(model, |file| file.module == home);
-    let mut places: BTreeMap<NodeId, BTreeSet<Location>> = BTreeMap::new();
     for usage in uses {
         let reference = &model.references[usage.reference];
         let who = match reference.holder {
@@ -235,10 +234,9 @@ fn diagnostic(
             file: model.files[reference.file.index()].path.clone(),
             line: reference.line,
         };
-        places.entry(reference.from).or_default().insert(at.clone());
         files.insert(reference.file);
         let outside = !model.in_scope(reference.from);
-        sites.entry((outside, at)).or_insert(format!("`{who}`{through}"));
+        sites.entry((outside, at)).or_insert((reference.from, format!("`{who}`{through}")));
     }
     let owner = &graph.things[thing.index()];
     let type_name = &model.items[owner.item.index()].name;
@@ -246,22 +244,18 @@ fn diagnostic(
     let mut notes: Vec<String> = sites
         .iter()
         .take(Limit::HeldInMind.get())
-        .map(|((_, at), user)| format!("{}: {user}", clickable(at)))
+        .map(|((_, at), (_, user))| format!("{}: {user}", clickable(at)))
         .collect();
     if sites.len() > Limit::HeldInMind.get() {
         notes.push(format!("and {}", counted(sites.len() - Limit::HeldInMind.get(), "more place")));
     }
-    let mut modules: Vec<(usize, String)> =
-        places.iter().map(|(&module, places)| (places.len(), tree.display(module))).collect();
-    modules.sort_by(|(a, name_a), (b, name_b)| b.cmp(a).then_with(|| name_a.cmp(name_b)));
-    let module_count = modules.len();
-    if module_count > Limit::HeldInMind.get() {
-        let more = modules.split_off(Limit::HeldInMind.get());
-        let count = more.iter().map(|(places, _)| places).sum();
-        modules.push((count, format!("in {}", counted(more.len(), "more module"))));
+    let size = sites.len();
+    let location = sites.keys().next().map(|(_, at)| at.clone());
+    let mut clients = BTreeMap::<_, Vec<_>>::new();
+    for ((outside, at), (client, user)) in sites {
+        clients.entry((outside, tree.display(client))).or_default().push((at, user));
     }
-    let spread =
-        format!("{} in {}", counted(sites.len(), "place"), counted(module_count, "module"));
+    let spread = format!("{} in {}", counted(size, "place"), counted(clients.len(), "module"));
     let message = if lint == Lint::Navigation {
         notes.push("take the part as the parameter".to_owned());
         format!("code outside `{type_name}` reaches through `{field_name}`: {spread}")
@@ -272,15 +266,15 @@ fn diagnostic(
         lint,
         key: format!("{}.{field_name}", tree.display(owner.home)),
         message,
-        location: sites.keys().next().map(|(_, at)| at.clone()),
+        location,
         notes,
         picture: Picture::Spread {
             owner: format!("{}.{type_name}", tree.display(owner.home)),
             field: bare_name(model, field),
-            modules,
+            clients,
             others,
         },
-        size: sites.len(),
+        size,
         files,
         weight: 0,
     }

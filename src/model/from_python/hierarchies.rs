@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use super::inherit::{bare, below, reached};
+use super::inherit::{Bases, bare, reached};
 use super::interfaces::Class;
 use crate::limits::Limit;
 use crate::model::{Finding, ItemId, Model, Smell};
@@ -24,15 +24,14 @@ use crate::words::listed;
 type Pair<'m> = (&'m str, ItemId, ItemId);
 
 /// A finding for each two of `classes` whose subclasses come in pairs.
-pub(super) fn find(classes: &[Class], model: &Model) -> Vec<Finding> {
+pub(super) fn find(classes: &[Class], model: &Model, below: &Bases) -> Vec<Finding> {
     let written: HashMap<ItemId, &Class> =
         classes.iter().map(|class| (class.item, class)).collect();
-    let below = below(&model.bases);
     let mut bases: Vec<ItemId> = written.keys().copied().collect();
     bases.sort();
     // By class, the classes below it, by kind.
     let kinds: Vec<(ItemId, BTreeMap<&str, ItemId>)> = (bases.into_iter())
-        .map(|base| (base, by_kind(model, reached(&below, base))))
+        .map(|base| (base, by_kind(model, reached(below, base))))
         .filter(|(_, of)| of.len() >= Limit::ParallelPairs.get())
         .collect();
     // Each class, and a class that its code names.
@@ -53,8 +52,8 @@ pub(super) fn find(classes: &[Class], model: &Model) -> Vec<Finding> {
                     (one != other && !bridged(one, other)).then_some((kind, one, other))
                 })
                 .collect();
-            let related = reached(&below, *first).contains(second)
-                || reached(&below, *second).contains(first);
+            let related =
+                reached(below, *first).contains(second) || reached(below, *second).contains(first);
             let most = |of: &BTreeMap<&str, ItemId>| pairs.len() * 2 > of.len();
             let enough = pairs.len() >= Limit::ParallelPairs.get();
             if !related && enough && most(of_first) && most(of_second) {

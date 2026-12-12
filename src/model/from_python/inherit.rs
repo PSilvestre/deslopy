@@ -144,6 +144,10 @@ pub(super) fn below(bases: &Bases) -> Bases {
             below.entry(base).or_default().push(class);
         }
     }
+    for children in below.values_mut() {
+        children.sort_unstable();
+        children.dedup();
+    }
     below
 }
 

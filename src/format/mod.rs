@@ -1,6 +1,7 @@
 //! `rustc`/`clippy`-style diagnostic formatting, in color when stdout is a
 //! terminal, with a picture under each report.
 
+mod fields;
 mod picture;
 mod sarif;
 
@@ -12,7 +13,8 @@ use serde_json::{Value, json};
 use crate::TOOL;
 use crate::allow::Sifted;
 use crate::levels::{Level, Levels};
-use crate::lint::Diagnostic;
+use crate::limits::Limit;
+use crate::lint::{Diagnostic, Lint};
 use crate::words::{agreeing, counted};
 
 /// What the allow file and the baseline passed.
@@ -33,43 +35,32 @@ pub(crate) fn passes(diagnostics: &[Diagnostic], levels: &Levels, passed: &Passe
     passed.paid().is_empty() && diagnostics.iter().all(|d| levels.of(d.lint) != Level::Error)
 }
 
-/// The first `shown` of `diagnostics`, and a count of them all.
+/// Ranked text reports, followed by a count of all findings.
 pub(crate) fn render(
     diagnostics: &[Diagnostic],
-    shown: usize,
+    full: bool,
     levels: &Levels,
     passed: &Passed,
 ) -> String {
     let paint = Paint(stdout_has_color());
     let mut out = String::new();
-    for diag in diagnostics.iter().take(shown) {
-        let level = levels.of(diag.lint);
-        let _ = writeln!(
-            out,
-            "{}{}",
-            paint.level(level, &format!("{}[{}]", level.name(), diag.lint.name())),
-            paint.bold(&format!(": {}", diag.message))
-        );
-        if let Some(loc) = &diag.location {
-            // rustc shape (`file:line:column`) so IDE terminals link-navigate.
-            let _ = writeln!(out, "  {} {}:{}:1", paint.gutter("-->"), loc.file, loc.line);
-        }
-        for note in &diag.notes {
-            let _ = writeln!(out, "  {} {} {note}", paint.gutter("="), paint.bold("note:"));
-        }
-        for line in picture::draw(&diag.picture, &paint) {
-            let _ = writeln!(out, "{line}");
+    let reports = fields::reports(diagnostics);
+    let shown = if full { reports.len() } else { Limit::Shown.get() };
+    for report in reports.iter().take(shown) {
+        match report.as_slice() {
+            [diag] => write_diagnostic(&mut out, diag, levels, &paint),
+            group => fields::write_group(&mut out, group, levels, &paint, full),
         }
         out.push('\n');
     }
 
     out.push_str(&fixed(passed, &paint));
 
-    if diagnostics.len() > shown {
-        let count = diagnostics.len();
+    if reports.len() > shown {
+        let count = reports.len();
         let _ = writeln!(
             out,
-            "{} these are the {shown} of {count} reports that matter most: `--full` shows all",
+            "{} showing {shown} of {count} ranked reports. Use `--full` to see all.",
             paint.bold("note:")
         );
     }
@@ -91,6 +82,21 @@ pub(crate) fn render(
         let _ = writeln!(out, "{TOOL}: {count}{warnings}{lists}, well done!");
     }
     out
+}
+
+fn write_diagnostic(out: &mut String, diag: &Diagnostic, levels: &Levels, paint: &Paint) {
+    let level = levels.of(diag.lint);
+    let _ = writeln!(out, "{}", paint.heading(level, diag.lint, &diag.message));
+    if let Some(loc) = &diag.location {
+        // rustc shape (`file:line:column`) so IDE terminals link-navigate.
+        let _ = writeln!(out, "  {} {}:{}:1", paint.gutter("-->"), loc.file, loc.line);
+    }
+    for note in &diag.notes {
+        let _ = writeln!(out, "  {} {} {note}", paint.gutter("="), paint.bold("note:"));
+    }
+    for line in picture::draw(&diag.picture, paint) {
+        let _ = writeln!(out, "{line}");
+    }
 }
 
 /// The entries of the lists whose finding is gone: a note for the allow file, and an error for
@@ -168,15 +174,18 @@ fn diagnostic_json(diagnostic: &Diagnostic, levels: &Levels) -> Value {
     out
 }
 
-pub(crate) fn render_sarif(diagnostics: &[Diagnostic], levels: &Levels) -> String {
-    sarif::render(diagnostics, levels)
-}
+pub(crate) use sarif::render as render_sarif;
 
 /// rustc's colors: bold red errors, bold yellow warnings, bold blue gutter,
 /// bold green success.
 struct Paint(bool);
 
 impl Paint {
+    fn heading(&self, level: Level, lint: Lint, message: &str) -> String {
+        let label = self.level(level, &format!("{}[{}]", level.name(), lint.name()));
+        format!("{label}{}", self.bold(&format!(": {message}")))
+    }
+
     fn error(&self, text: &str) -> String {
         self.sgr("1;31", text)
     }

@@ -5,17 +5,31 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 
+use super::Passed;
 use crate::TOOL;
-use crate::levels::Levels;
+use crate::levels::{Level, Levels};
 use crate::lint::{Diagnostic, Lint, Location, Picture};
 
 const SCHEMA: &str = "https://json.schemastore.org/sarif-2.1.0.json";
 const VERSION: &str = "2.1.0";
 
-pub(super) fn render(diagnostics: &[Diagnostic], levels: &Levels) -> String {
-    let rules: Vec<Value> = Lint::ALL.iter().map(|&lint| rule_descriptor(lint, levels)).collect();
-    let results: Vec<Value> = diagnostics.iter().map(|d| result_json(d, levels)).collect();
+pub(crate) fn render(diagnostics: &[Diagnostic], levels: &Levels, passed: &Passed) -> String {
+    let mut rules: Vec<Value> =
+        Lint::ALL.iter().map(|&lint| rule_descriptor(lint, levels)).collect();
+    let mut results: Vec<Value> = diagnostics.iter().map(|d| result_json(d, levels)).collect();
 
+    if let Some(debt) = passed.debt.as_ref().filter(|list| !list.fixed.is_empty()) {
+        const FIXED: &str = "fixed-baseline-entry";
+        rules.push(
+            json!({"id": FIXED, "shortDescription": {"text": "A baseline entry is now fixed"}}),
+        );
+        results.extend(debt.fixed.iter().map(|entry| json!({
+            "ruleId": FIXED,
+            "level": "error",
+            "message": {"text": format!("Remove fixed entry `{entry}` from {}.", debt.path)},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": artifact_uri(&debt.path)}}}]
+        })));
+    }
     let out = json!({
         "$schema": SCHEMA,
         "version": VERSION,
@@ -44,6 +58,7 @@ fn rule_descriptor(lint: Lint, levels: &Levels) -> Value {
             "text": short_description(lint),
         },
         "defaultConfiguration": {
+            "enabled": levels.of(lint) != Level::Off,
             "level": levels.of(lint).name(),
         },
     })
@@ -74,6 +89,16 @@ fn short_description(lint: Lint) -> &'static str {
         Lint::CommentNoise => "A comment points elsewhere, keeps history or repeats its code",
         Lint::LoneInterface => "An interface has one implementation",
         Lint::TemporalInterface => "A class makes its callers call its methods in an order",
+        Lint::DataclassCopy => "A second constructor changes one dataclass field",
+        Lint::RepeatedStateScope => "Methods save and restore the same temporary state",
+        Lint::RepeatedProperty => "Properties repeat the same mapping access",
+        Lint::RepeatedHandlerChain => "Functions repeat the same ordered handlers",
+        Lint::RepeatedTraversal => "Methods repeat the same traversal of their children",
+        Lint::RepeatedAdapter => "Functions repeat a capability check and its fallback",
+        Lint::ConstructorFamily => "Separate switches choose matching families of constructors",
+        Lint::RepeatedOperation => "Independent clients repeat an operation on the same type",
+        Lint::DataClump => "Several parameters travel together through multiple calls",
+        Lint::UnusedReturn => "All known production calls discard a private function’s result",
         Lint::LiteralFlag => "A function branches on a boolean that each call writes as a literal",
         Lint::PassThroughParameter => {
             "Functions in a row hand a parameter on, and none of them uses it"

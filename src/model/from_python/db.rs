@@ -4,11 +4,12 @@
 
 use std::collections::HashSet;
 use std::num::NonZero;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ruff_db::files::{File, Files, system_path_to_file};
 use ruff_db::parsed::{ParsedModuleRef, parsed_module};
+use ruff_db::source::{SourceText, line_index};
 use ruff_db::system::walk_directory::WalkState;
 use ruff_db::system::{OsSystem, System, SystemPath, SystemPathBuf};
 use ruff_db::vendored::VendoredFileSystem;
@@ -65,11 +66,19 @@ impl Db {
 
     /// Every Python file below `root`, sorted. Like ruff, it skips what
     /// `.gitignore` and hidden directories hold, and virtual environments.
-    pub(super) fn python_files(&self, root: &SystemPath) -> Vec<SystemPathBuf> {
+    pub(super) fn python_files(&self, root: &SystemPath) -> (Vec<SystemPathBuf>, bool) {
+        let complete = AtomicBool::new(true);
         let found = Mutex::new(Vec::new());
         self.system.walk_directory(root).standard_filters(true).run(|| {
             Box::new(|entry| {
-                let Ok(entry) = entry else { return WalkState::Continue };
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        eprintln!("{}: {error}", crate::TOOL);
+                        complete.store(false, Ordering::Relaxed);
+                        return WalkState::Continue;
+                    }
+                };
                 let path = entry.path();
                 if entry.file_type().is_directory()
                     && path.join("pyvenv.cfg").as_std_path().exists()
@@ -84,7 +93,7 @@ impl Db {
         });
         let mut found = found.into_inner().expect("no walker panics");
         found.sort();
-        found
+        (found, complete.into_inner())
     }
 
     /// Makes imports resolve from `roots`, the first-party roots, then from
@@ -160,6 +169,17 @@ impl Db {
 
     pub(super) fn parsed(&self, file: File) -> ParsedModuleRef {
         parsed_module(self, self.program_file(file).python_file(self)).load(self)
+    }
+
+    /// The first error reading or parsing the source, with its position when known.
+    pub(super) fn source_issue(&self, file: File, source: &SourceText) -> Option<String> {
+        if let Some(error) = source.read_error() {
+            return Some(format!(": {error}"));
+        }
+        let parsed = self.parsed(file);
+        let error = parsed.errors().first()?;
+        let at = line_index(self, file).line_column(error.location.start(), source);
+        Some(format!(":{}:{}: cannot parse: {}", at.line, at.column, error.error))
     }
 
     pub(super) fn semantic(&self, file: File) -> SemanticModel<'_> {

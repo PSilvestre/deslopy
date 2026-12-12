@@ -5,8 +5,15 @@ use std::collections::{HashMap, HashSet};
 
 use ruff_db::files::File;
 use ruff_db::source::source_text;
-use ruff_python_ast::{AnyNodeRef, Expr, ExprRef, ExprStringLiteral, StmtImportFrom};
+use ruff_python_ast::helpers::ReturnStatementVisitor;
+use ruff_python_ast::statement_visitor::StatementVisitor;
+use ruff_python_ast::{
+    AnyNodeRef, Expr, ExprRef, ExprStringLiteral, StmtFunctionDef, StmtImportFrom,
+};
 use ruff_text_size::{Ranged, TextSize};
+use ty_python_core::reachability_constraints::ScopedReachabilityConstraintId;
+use ty_python_core::scope::NodeWithScopeRef;
+use ty_python_core::semantic_index;
 use ty_python_semantic::types::ide_support::ImportAliasResolution;
 use ty_python_semantic::types::{Type, TypeDefinition, TypeDetail, TypeDisplayDetails};
 use ty_python_semantic::{
@@ -136,6 +143,25 @@ impl<'a, 'db> Resolver<'a, 'db> {
             return self.function_of(expr).into_iter().collect();
         }
         self.found(definitions)
+    }
+
+    /// Every binding for the name comes from this function in this file.
+    pub(super) fn local(
+        &self,
+        expr: &ruff_python_ast::ExprName,
+        function: &StmtFunctionDef,
+    ) -> bool {
+        let bindings = definitions_for_name(
+            self.model,
+            expr.id.as_str(),
+            expr.into(),
+            ImportAliasResolution::ResolveAliases,
+        );
+        !bindings.is_empty()
+            && bindings.iter().all(|binding| {
+                let at = binding.focus_range(self.model.db());
+                at.file() == self.model.file() && function.range().contains(at.start())
+            })
     }
 
     /// The items an `import from` names.
@@ -293,6 +319,30 @@ impl<'a, 'db> Resolver<'a, 'db> {
         self.type_of(expr).is_some_and(|ty| matches!(ty, Type::Never))
     }
 
+    /// Counts the returns if each must give a value other than `None` on every normal exit.
+    pub(super) fn non_none_returns(&self, function: &StmtFunctionDef) -> Option<usize> {
+        let index = semantic_index(self.model.db(), self.model.program_file());
+        let scope = index.try_node_scope(NodeWithScopeRef::Function(function))?;
+        let end = index.use_def_map(scope).end_of_scope_reachability();
+        if scope.is_generator_function(index) || end != ScopedReachabilityConstraintId::ALWAYS_FALSE
+        {
+            return None;
+        }
+        let mut found = ReturnStatementVisitor::default();
+        found.visit_body(&function.body);
+        let returns = found.returns;
+        let gives_value = returns
+            .iter()
+            .all(|stmt| stmt.value.as_deref().is_some_and(|value| !self.may_be_none(value)));
+        (gives_value && !returns.is_empty()).then_some(returns.len())
+    }
+
+    /// Whether the annotation permits both `None` and another value.
+    pub(super) fn optional_annotation(&self, annotation: &Expr) -> bool {
+        let db = self.model.db();
+        matches!(self.type_of(annotation), Some(Type::Union(union)) if union.elements(db).iter().any(|ty| ty.is_none(db)))
+    }
+
     /// Whether ty knows the one value of `expr`: a literal or an enum member, as a constant holds.
     pub(super) fn constant(&self, expr: &Expr) -> bool {
         self.type_of(expr).is_some_and(|ty| self.written(ty).starts_with("Literal["))
@@ -355,6 +405,24 @@ impl<'a, 'db> Resolver<'a, 'db> {
         let range = definition.focus_range(db)?;
         let site = (range.file(), range.start());
         self.sites.contains_key(&site).then_some(site)
+    }
+
+    /// The absolute import name of a module object.
+    pub(super) fn module_name(&self, expr: &Expr) -> Option<&str> {
+        let Type::ModuleLiteral(module) = self.type_of(expr)? else { return None };
+        let db = self.model.db();
+        Some(module.module(db).name(db).as_str())
+    }
+
+    /// Whether the standard library defines this symbol at the given stub and name.
+    pub(super) fn standard(&self, expr: &Expr, stub: &str, name: &str) -> bool {
+        let db = self.model.db();
+        let definition =
+            self.type_of(expr).and_then(|ty| ty.definition(db, &self.model.program_environment()));
+        definition.and_then(|found| found.focus_range(db)).is_some_and(|at| {
+            at.file().path(db).as_vendored_path().is_some_and(|path| path.as_str().ends_with(stub))
+                && &source_text(db, at.file())[at.range()] == name
+        })
     }
 
     /// What ty says `node` is.

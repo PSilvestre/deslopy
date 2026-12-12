@@ -45,9 +45,11 @@ deslopy: 7 errors, 2 warnings, well done!
 
 - The project is the nearest directory upward with a `pyproject.toml`.
 - `PACKAGE.MODULE` limits the report to what concerns one package or module.
-- Each finding ends with a picture of the problem, drawn in text.
-- The report shows the 5 findings that matter most: errors first, then by [lint](#lints), then
-  the code that the git history changes most. `--full`, JSON and SARIF show all.
+- The text report groups fields of the same class by lint, then by client module.
+  Each field lists its access count and caller locations. JSON, SARIF, and baselines identify each field separately.
+- The report shows the five highest-ranked reports. A group takes the rank of its first finding.
+  Errors come first, then findings by [lint](#lints), recent changes, and size.
+  `--full` shows all reports and every caller location in a group.
 - It reads the git history by default. `history = false` in `[tool.deslopy]` turns it off. A
   shallow clone reads none, unless `history = true`.
 - The exit status is 0 when there is no error, 1 when there are errors, and 2 when deslopy
@@ -71,6 +73,8 @@ Two lists pass findings. Each holds one `<lint> <key>` per line, with `#` commen
 - The baseline holds known debt. It only shrinks: an entry whose finding is gone fails the
   check until you remove its line, or run `--update-baseline` again. A check of one package
   sees only its own findings, so it names no entry fixed.
+- An incomplete scan still reports findings. It cannot mark entries fixed or write a baseline.
+  Check the reported files and install missing dependencies before you update the baseline.
 - The allow file holds exceptions: findings where deslopy is wrong for the code. Each entry needs
   a reason, a comment above its block, which holds until the next blank line. No command writes
   it. `--update-baseline` leaves out what `--allow` passes. Add `--allow .deslopy.allow` to
@@ -98,7 +102,7 @@ long-file.lines = 3000
 ```yaml
 # Builds deslopy from source, which needs Rust.
 - repo: https://github.com/PSilvestre/deslopy
-  rev: v0.5.0
+  rev: v0.6.0
   hooks:
     - id: deslopy
       args: [--baseline, .deslopy.baseline]
@@ -160,6 +164,18 @@ Coding agents, in `AGENTS.md`:
 | `parallel-hierarchy` | Two classes whose subclasses come in pairs, one in each for each kind. | warn |
 | `wall-of-text` | Text in the README, a comment or a docstring that a reader cannot scan. | warn |
 | `time-in-test` | A test that sleeps, or reads the real clock. | error |
+| `repeated-operation` | Two client modules repeat the same pair of method calls on one object. | off |
+| `data-clump` | Three or more parameters travel together through two calls across modules. | off |
+| `unused-return-value` | Every known caller discards a private function's result. | off |
+| `repeated-traversal` | Methods repeat the same tree walk to update node attributes. | off |
+| `repeated-adapter` | Functions repeat a capability check, its fallback, and its error handling. | off |
+| `constructor-family` | Separate switches use one setting to select matching product families. | off |
+| `dataclass-copy` | A second frozen dataclass constructor changes one field of a local instance. | off |
+| `repeated-state-scope` | Methods save, change, and restore the same state. | off |
+| `repeated-property` | Three typed properties read and write their own keys in one mapping. | off |
+| `repeated-handler-chain` | Functions call the same handlers in order until one returns a result. | off |
+
+The checks marked `off` are experimental. Enable each under `[tool.deslopy.lints]` with `"warn"` or `"error"`.
 
 [docs/lints.md](docs/lints.md) says what each lint finds and what it misses. The pictures below
 show four findings in the [demo project](docs/demo/project), and one way to fix each.
@@ -184,7 +200,7 @@ error[over-validation]: `orders.checkout.pay` lets `coupon` be None, but its 2 c
 
 ## Design patterns
 
-Four lints propose a design pattern where the code shows the problem that the pattern solves:
+These lints suggest design patterns when the code shows repeated work.
 
 | Lint | The code shows | The pattern |
 | --- | --- | --- |
@@ -193,6 +209,13 @@ Four lints propose a design pattern where the code shows the problem that the pa
 | `copied-override` | Sibling overrides that repeat the same steps | Template Method |
 | `parallel-hierarchy` | Subclasses in pairs: `JsonReader` and `JsonWriter` | Bridge, or one class for each pair |
 | `wide-class` | Many attributes that `__init__` copies from its parameters | A settings object, such as a frozen dataclass |
+| `repeated-traversal` | Separate methods repeat the queue and child lookup | Iterator |
+| `repeated-adapter` | Several callers translate the same API difference | Adapter |
+| `constructor-family` | Several switches pair constructors by backend | Abstract Factory, often a table of callables |
+| `dataclass-copy` | A second constructor changes one field | `dataclasses.replace` |
+| `repeated-state-scope` | Methods save and restore the same state | Context manager |
+| `repeated-property` | Typed accessors share one storage rule | Descriptor |
+| `repeated-handler-chain` | Several callers repeat an ordered search | Chain of Responsibility |
 
 The git history tells which grows, and which code changes together:
 

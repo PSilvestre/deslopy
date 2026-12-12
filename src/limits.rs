@@ -22,7 +22,7 @@ pub(crate) enum Limit {
     /// work finds about four chunks (Cowan, "The magical number 4 in
     /// short-term memory", 2001). Five, and from three to nine.
     HeldInMind,
-    /// The findings that a report shows, those that matter most first.
+    /// How many ranked text reports to show. A field group takes one place.
     /// `--full` shows them all.
     Shown,
     /// The most files and directories one directory holds. Past fifteen

@@ -4,7 +4,8 @@
 
 use super::Paint;
 use crate::limits::Limit;
-use crate::lint::{Picture, Step};
+use crate::lint::{ClientSites, Picture, Step};
+use crate::words::counted;
 
 /// The longest bar, in cells: with a list's name and length, a line fits in
 /// 80 columns. A longer list's bar ends in `⋯`. The line at the most is no
@@ -15,8 +16,8 @@ const BAR: usize = 40;
 pub(super) fn draw(picture: &Picture, paint: &Paint) -> Vec<String> {
     let lines = match picture {
         Picture::Circle { steps, rest } => circle(steps, rest.as_deref(), paint),
-        Picture::Spread { owner, field, modules, others } => {
-            spread(owner, field, modules, others, paint)
+        Picture::Spread { owner, field, clients, others } => {
+            spread(owner, field, clients, others, paint)
         }
         Picture::Lists { shown, hidden, lists } => {
             let mut rows = vec![("shows", *shown, true), ("hides", *hidden, false)];
@@ -30,17 +31,17 @@ pub(super) fn draw(picture: &Picture, paint: &Paint) -> Vec<String> {
 }
 
 /// Each member under the last, the tie to the next between them, and the
-/// last tie back up to the first. The first tie, the cheapest, is heavy.
+/// last tie back up to the first. A heavy line marks the suggested cut.
 fn circle(steps: &[Step], rest: Option<&str>, paint: &Paint) -> Vec<String> {
     let sites = short_sites(steps);
     let width = sites.iter().map(String::len).max().unwrap_or(0);
     let mut lines = Vec::new();
     for (index, (step, site)) in steps.iter().zip(&sites).enumerate() {
-        let cheapest = index == 0;
+        let first = index == 0;
         let heavy = |light: &str, heavy: &str| {
-            if cheapest { paint.error(heavy) } else { light.to_owned() }
+            if first { paint.error(heavy) } else { light.to_owned() }
         };
-        let into = if cheapest { "┌─▶ " } else { "│   " };
+        let into = if first { "┌─▶ " } else { "│   " };
         lines.push(format!("{into}{}", paint.bold(&step.member)));
         lines.push(format!("│     {} {site:<width$}  {}", heavy("│", "┃"), step.uses));
         if index + 1 < steps.len() {
@@ -74,10 +75,20 @@ fn short_sites(steps: &[Step]) -> Vec<String> {
 fn spread(
     owner: &str,
     field: &str,
-    modules: &[(usize, String)],
+    clients: &ClientSites,
     others: &[String],
     paint: &Paint,
 ) -> Vec<String> {
+    let mut modules: Vec<_> =
+        clients.iter().map(|((_, name), sites)| (sites.len(), name.clone())).collect();
+    modules.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| x.cmp(y)));
+    if modules.len() > Limit::HeldInMind.get() {
+        let more = modules.split_off(Limit::HeldInMind.get());
+        modules.push((
+            more.iter().map(|(count, _)| count).sum(),
+            format!("in {}", counted(more.len(), "more module")),
+        ));
+    }
     let mut lines = vec![owner.to_owned()];
     let digits = modules.iter().map(|(count, _)| count.to_string().len()).max().unwrap_or(0);
     let under = " ".repeat(field.chars().count() + 3);
