@@ -650,6 +650,15 @@ dependencies = [
 
 [[package]]
 name = "itertools"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
+dependencies = [
+ "either",
+]
+
+[[package]]
+name = "itertools"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
@@ -808,21 +817,29 @@ dependencies = [
  "serde",
  "unicode-width",
  "unscanny",
+ "version-ranges",
 ]
 
 [[package]]
 name = "pep508_rs"
-version = "0.8.1"
+version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e30eadafcb06bf6c81392fa6fb2e8f7961e75a89856854d732604bce9313dc73"
+checksum = "faee7227064121fcadcd2ff788ea26f0d8f2bd23a0574da11eca23bc935bcc05"
 dependencies = [
+ "boxcar",
+ "indexmap",
+ "itertools 0.13.0",
  "once_cell",
  "pep440_rs",
  "regex",
+ "rustc-hash",
+ "serde",
+ "smallvec",
  "thiserror 1.0.69",
  "unicode-width",
  "url",
  "urlencoding",
+ "version-ranges",
 ]
 
 [[package]]
@@ -1119,7 +1136,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bab341af07fee3ac37cd15a88708075bad7e6546c561bb838916638f0a4eb216"
 dependencies = [
  "heck",
- "itertools",
+ "itertools 0.15.0",
  "proc-macro2",
  "quote",
  "regex",
@@ -1224,7 +1241,7 @@ dependencies = [
  "bitflags",
  "icu_normalizer",
  "icu_properties",
- "itertools",
+ "itertools 0.15.0",
  "ruff_python_ast",
 ]
 
@@ -1268,7 +1285,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e1bb843ece076f810b8489e4c3ab12730803e6f14881707cce0570b38b406a4"
 dependencies = [
  "bstr",
- "itertools",
+ "itertools 0.15.0",
  "memchr",
  "ruff_source_file",
  "ruff_text_size",
@@ -1720,7 +1737,7 @@ dependencies = [
  "camino",
  "compact_str",
  "get-size2",
- "itertools",
+ "itertools 0.15.0",
  "memchr",
  "ordermap",
  "regex",
@@ -1748,7 +1765,7 @@ dependencies = [
  "char_str",
  "get-size2",
  "hashbrown 0.17.2",
- "itertools",
+ "itertools 0.15.0",
  "ruff_db",
  "ruff_index",
  "ruff_memory_usage",
@@ -1779,7 +1796,7 @@ dependencies = [
  "drop_bomb",
  "get-size2",
  "indexmap",
- "itertools",
+ "itertools 0.15.0",
  "memchr",
  "ordermap",
  "rayon",
@@ -1912,6 +1929,7 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+ "serde_derive",
 ]
 
 [[package]]
@@ -1943,6 +1961,15 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "version-ranges"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "31e9bd4e9c9ff6a2a9b5969462ba26216af3e010df0377dad8320ab515262ef8"
+dependencies = [
+ "smallvec",
 ]
 
 [[package]]
