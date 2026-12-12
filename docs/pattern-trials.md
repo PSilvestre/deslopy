@@ -228,3 +228,31 @@ Class access now returns a descriptor. Compatibility with callers that inspect t
 An extension could match identical getter and setter methods on the receiver.
 Require each pair to use the same literal key, parameter order, and field type.
 Keep the revision property as a negative example. Its setter checks the value and can raise an exception.
+
+## 0.7.0 trials
+
+I compared the quick build at `17f4882` with the new rules on the 22 projects above and 12 more packages.
+The additional packages were chardet, cryptography, dill, dns, glances, mesonbuild, pygments, pylint, python_socks, sentry_sdk, solaar and ytmusicapi.
+Each scan enabled the 15 existing experiments and disabled history. All 34 scans completed.
+
+| Sample | Earlier `over-validation` findings | Remaining | Parameter checks removed | Attribute probes removed |
+| --- | ---: | ---: | ---: | ---: |
+| Original 22 projects | 1,273 | 1,041 | 139 | 93 |
+| Additional 12 packages | 590 | 482 | 92 | 16 |
+
+No other existing lint changed its keys. The refactor alone gave identical JSON on the original 22 projects.
+I reviewed 12 removed findings per sample. Examples included a comparison method returning `NotImplemented` and optional visitor methods in Pylint.
+Some checks protect input from external callers. Others can still be redundant if the project controls all calls.
+The counts measure report volume. We lack labels for the full sample and cannot estimate precision from these totals.
+
+The five new warnings found no matches in these projects. The CLI tests cover a positive example and exclusions for each.
+A separate syntax search found two possible forwarding modules. One delegates to different targets and one wraps a native library.
+Neither establishes that removing a layer would help. We need examples from maintainers before broadening these checks.
+
+The existing Python experiments remain off. The 34 scans produced 15 data clumps, ten discarded results and seven repeated operations.
+Three other checks found one example each, for traversal, adaptation and properties.
+All six new data clumps in the second sample involved public DNS APIs. Changing those signatures can break clients.
+The remaining Python experiments had no findings. The new sample supplies no second verified extraction for those checks.
+
+A separate scan of 124 README files found eight late examples, seven badge groups and three promotional claims.
+The other two README checks had no findings. The counts alone give no reason to change their defaults.
