@@ -726,3 +726,98 @@ test-only-function = "error"
     assert_eq!(hits[0]["key"], "pkg.api.helper");
     assert_eq!(hits[0]["level"], "error");
 }
+
+const PUBLIC_METHOD: [&str; 1] = ["unused-public-method"];
+
+#[test]
+fn unused_public_method_requires_clients_of_two_distinct_methods() {
+    let root = project("clean", None, "unused-public-method");
+    fs::write(
+        root.join("graph.py"),
+        "class Graph:
+    def reaches(self): return False
+    def project(self): return self.nodes()
+    def nodes(self): return []
+",
+    )
+    .unwrap();
+    let client = root.join("client.py");
+    let code = "from graph import Graph as G\ng = G()\ng.project()\n";
+    fs::write(&client, format!("{code}g.nodes()\n")).unwrap();
+    assert_eq!(chosen_findings(&root, &PUBLIC_METHOD), [] as [serde_json::Value; 0]);
+    choose_rules(&root, &PUBLIC_METHOD);
+    let hits = chosen_findings(&root, &PUBLIC_METHOD);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["key"], "graph.Graph.reaches");
+    assert_eq!(hits[0]["level"], "warning");
+    assert_eq!(hits[0]["line"], 2);
+    let notes = hits[0]["notes"].to_string();
+    assert!(notes.contains("client.py:3") && notes.contains("client.py:4"), "{notes}");
+
+    for extra in [
+        "g.project()",
+        "g.nodes()\ncallback = g.reaches",
+        "g.nodes()\ndef dispatch(other): return other.reaches",
+        "g.nodes()\ngetattr(g, 'reaches')()",
+        "g.nodes()\ndef run(name): getattr(g, name)()",
+        "g.nodes()\ndef run(graph: G | str, name): getattr(graph, name)()",
+        "g.nodes()\nclass Child(G): pass",
+        "g.nodes()\nif :",
+    ] {
+        fs::write(&client, format!("{code}{extra}\n")).unwrap();
+        assert_eq!(chosen_findings(&root, &PUBLIC_METHOD), [] as [serde_json::Value; 0], "{extra}");
+    }
+}
+
+#[test]
+fn unused_public_method_respects_tests_protocols_and_exports() {
+    let root = project("clean", None, "public-method-contracts");
+    let pkg = root.join("pkg");
+    fs::create_dir(&pkg).unwrap();
+    fs::write(pkg.join("__init__.py"), "from .api import Published\n").unwrap();
+    fs::write(
+        pkg.join("api.py"),
+        "from typing import Protocol
+
+class Reader(Protocol):
+    def read(self) -> int: ...
+
+class Buffer:
+    def read(self) -> int: return 0
+    def reset(self): return 1
+    def copy(self): return self
+    def size(self): return 2
+    def _helper(self): return 3
+    @property
+    def value(self): return 4
+
+class Plugin:
+    def first(self): return 1
+    def second(self): return 2
+    def third(self): return 3
+    def fourth(self): return 4
+
+class Published:
+    def flush(self): return 1
+    def size(self): return 2
+    def close(self): return 3
+
+plugin = Plugin()
+plugin.first()
+plugin.second()
+for_client = Buffer()
+for_client.copy()
+for_client.size()
+published = Published()
+published.size()
+published.close()
+",
+    )
+    .unwrap();
+    choose_rules(&root, &PUBLIC_METHOD);
+    let hits = chosen_findings(&root, &PUBLIC_METHOD);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["key"], "pkg.api.Buffer.reset");
+    fs::write(root.join("test_api.py"), "from pkg.api import Buffer\nBuffer().reset()\n").unwrap();
+    assert_eq!(chosen_findings(&root, &PUBLIC_METHOD), [] as [serde_json::Value; 0]);
+}

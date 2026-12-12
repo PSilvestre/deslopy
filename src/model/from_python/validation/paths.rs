@@ -128,14 +128,16 @@ impl Paths {
         let application = checks.contains(&Smell::UnreachableSubsystem);
         let tests = checks.contains(&Smell::TestOnlyFunction);
         let collapse = checks.contains(&Smell::CollapsibleAbstraction);
-        let classes = application || collapse || checks.contains(&Smell::DeletionCandidate);
-        let public = application || tests;
+        let methods = checks.contains(&Smell::UnusedPublicMethod);
+        let classes =
+            methods || application || collapse || checks.contains(&Smell::DeletionCandidate);
         if classes || tests {
             self.module(body, origin, resolver, package, tests);
         }
         let function = |stmt: &Stmt, method: bool| {
             let f = stmt.as_function_def_stmt()?;
-            if ((!public || method) && !private(&f.name))
+            let public = if method { methods } else { application || tests };
+            if (!public && !private(&f.name))
                 || !plain_function(f)
                 || super::super::definitions::dunder(&f.name)
             {
@@ -372,9 +374,83 @@ impl Seen {
         hits
     }
 
+    fn unused_public_methods(
+        &self,
+        model: &Model,
+        fixed: &HashSet<ItemId>,
+        below: &Bases,
+    ) -> Vec<Finding> {
+        let mut used = HashSet::new();
+        let mut clients = HashMap::<_, BTreeMap<_, _>>::new();
+        for r in &model.references {
+            let item = &model.items[r.item.index()];
+            let Some(class) = item.parent else { continue };
+            if !item.takes_self || bare(&item.name).starts_with('_') {
+                continue;
+            }
+            used.insert(r.item);
+            if r.holder != Some(class)
+                && r.holder.is_none_or(|id| model.items[id.index()].parent != Some(class))
+            {
+                clients.entry(class).or_default().entry(r.item).or_insert((r.file, r.line));
+            }
+        }
+        // Several missing methods can indicate an external API or a dynamic client.
+        let mut candidates = HashMap::new();
+        for (&id, def) in &self.paths.definitions {
+            let item = &model.items[id.index()];
+            let Some(class) = item.parent else { continue };
+            let Some(others) = clients.get(&class).filter(|sites| sites.len() >= 2) else {
+                continue;
+            };
+            let name = bare(&item.name);
+            if !item.takes_self
+                || name.starts_with('_')
+                || used.contains(&id)
+                || below.contains_key(&class)
+                || self.tested.contains(name)
+                || self.unresolved_attributes.contains(name)
+                || self.protected(model, id, fixed)
+                || model.files[def.at.0.index()].path.ends_with("__init__.py")
+            {
+                continue;
+            }
+            let module = model.tree.display(item.owner);
+            let owner = &model.items[class.index()].name;
+            if [owner.as_str(), name, &item.name]
+                .iter()
+                .any(|n| self.paths.application.exposed(&module, n))
+            {
+                continue;
+            }
+            candidates.entry(class).and_modify(|c| *c = None).or_insert(Some((id, def, others)));
+        }
+        candidates
+            .into_values()
+            .flatten()
+            .map(|(id, def, others)| {
+                let key = model.qualified(id);
+                let mut sites: Vec<_> = others.values().take(2).copied().collect();
+                sites.dedup();
+                Finding {
+                    smell: Smell::UnusedPublicMethod,
+                    message: format!("deslopy found no use of `{key}`"),
+                    key,
+                    module: model.items[id.index()].owner,
+                    at: def.at,
+                    quote: def.quote.clone(),
+                    also: sites,
+                    notes: Vec::new(),
+                    kinds: Vec::new(),
+                }
+            })
+            .collect()
+    }
+
     pub(super) fn literal_path(&mut self, name: &str) {
         if self.checks.contains(&Smell::UnreachableSubsystem)
             || self.checks.contains(&Smell::TestOnlyFunction)
+            || self.checks.contains(&Smell::UnusedPublicMethod)
         {
             self.paths.application.literal(name);
         }
@@ -384,6 +460,7 @@ impl Seen {
         self.checks.contains(&Smell::DeletionCandidate)
             || self.checks.contains(&Smell::ForwardingChain)
             || self.checks.contains(&Smell::TestOnlyFunction)
+            || self.checks.contains(&Smell::UnusedPublicMethod)
             || self.checks.contains(&Smell::UnreachableSubsystem)
             || self.checks.contains(&Smell::CollapsibleAbstraction)
     }
@@ -421,6 +498,9 @@ impl Seen {
             hits = self.paths.subsystems(model, candidates.clone().collect(), &self.tested);
         }
         hits.extend(self.test_only_functions(model, fixed));
+        if self.checks.contains(&Smell::UnusedPublicMethod) {
+            hits.extend(self.unused_public_methods(model, fixed, below));
+        }
         if self.checks.contains(&Smell::CollapsibleAbstraction) {
             hits.extend(self.collapsible(model, &candidates.collect(), fixed));
         }

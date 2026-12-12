@@ -49,6 +49,7 @@ pub(super) struct Seen {
     escaped: HashSet<ItemId>,
     /// The names of methods called on what ty does not know.
     unknown: HashSet<String>,
+    unresolved_attributes: HashSet<String>,
     /// What packages import in their `__init__`: their interface, which code outside the project calls.
     exported: HashSet<ItemId>,
     /// Explicit exports of a module through a literal `__all__`.
@@ -287,10 +288,15 @@ impl Seen {
         };
         let Some(name) = last_name(&call.func) else { return };
         let Expr::StringLiteral(key) = key else {
-            if self.checks.contains(&Smell::DeletionCandidate)
+            if (self.checks.contains(&Smell::DeletionCandidate)
+                || self.checks.contains(&Smell::UnusedPublicMethod))
                 && matches!(name, "getattr" | "setattr" | "delattr" | "hasattr")
             {
-                self.paths.uncertain_classes.extend(class(object));
+                if let Some(id) = class(object) {
+                    self.paths.uncertain_classes.insert(id);
+                } else {
+                    self.paths.uncertain_classes.extend(resolver.union_classes(object));
+                }
             }
             return;
         };
@@ -409,21 +415,21 @@ impl Seen {
         parents: &[AnyNodeRef<'_>],
         resolver: &Resolver<'_, '_>,
     ) {
-        if let Expr::Attribute(attribute) = expr
-            && self.checks.contains(&Smell::DeletionCandidate)
-            && attribute.attr.starts_with('_')
-        {
-            self.paths.mention(&attribute.attr);
+        let Expr::Attribute(attribute) = expr else { return };
+        let name = attribute.attr.as_str();
+        if self.checks.contains(&Smell::UnusedPublicMethod) {
+            self.unresolved_attributes.insert(name.to_owned());
+        }
+        if self.checks.contains(&Smell::DeletionCandidate) && name.starts_with('_') {
+            self.paths.mention(name);
         }
         let direct = called(expr, parents).is_some();
-        if let Expr::Attribute(attribute) = expr
-            && (direct || self.tracks_names())
-            && (direct || attribute.attr.starts_with('_'))
+        if (direct || (self.tracks_names() && name.starts_with('_')))
             && resolver.unknown(&attribute.value)
         {
-            self.outside_use(attribute.attr.as_str());
+            self.outside_use(name);
             if direct {
-                self.unknown.insert(attribute.attr.to_string());
+                self.unknown.insert(name.to_owned());
             }
         }
     }

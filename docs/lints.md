@@ -539,6 +539,34 @@ A literal name or a call on an unknown receiver can also hide a finding.
 
 Check for external users and dynamic calls. If the function only helps tests, consider moving it into the test suite.
 
+## unused-public-method
+
+This experimental check defaults to off. It needs a complete scan.
+It looks for one public instance method with no known use.
+Code outside the class must reference at least two other public instance methods.
+The report points to the unused method and shows sites that use the other methods.
+
+```python
+class Graph:
+    def __init__(self, edges):
+        self.edges = edges
+
+    def nodes(self): return self.edges.keys()
+    def neighbors(self, node): return self.edges.get(node, ())
+    def degree(self, node): return len(self.neighbors(node))
+
+graph = Graph({"a": ["b"]})
+for node in graph.nodes():
+    print(graph.neighbors(node))
+```
+
+The check reports `Graph.degree`. Adding a reference to `graph.degree`, even as a callback, clears the warning.
+
+The check skips classes with bases, subclasses, decorators or explicit exports.
+It protects protocol methods, decorated methods and names found in tests or unresolved attribute references.
+A computed lookup on a known receiver protects each class in its type.
+If several candidates remain, the check skips the class. External callers and dynamic dispatch can still escape detection.
+
 ## collapsible-abstraction
 
 This experimental check defaults to off. It needs a complete scan.

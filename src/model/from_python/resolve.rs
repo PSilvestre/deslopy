@@ -431,6 +431,16 @@ impl<'a, 'db> Resolver<'a, 'db> {
         self.defining(expr, is_class)
     }
 
+    /// A dynamic lookup on a union can reach a member of any of its classes.
+    pub(super) fn union_classes(&self, expr: &Expr) -> Vec<ItemId> {
+        let Some(Type::Union(union)) = self.type_of(expr) else { return Vec::new() };
+        union
+            .elements(self.model.db())
+            .iter()
+            .filter_map(|&ty| self.sites.get(&self.site(ty, is_class)?).copied())
+            .collect()
+    }
+
     /// Whether `class` is a value class of the project: a frozen dataclass, an enum or a named
     /// tuple.
     pub(super) fn value_class(&self, class: ItemId) -> bool {

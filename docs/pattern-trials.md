@@ -495,3 +495,27 @@ Click exposes functions for external callers, including `add_completion_class`. 
 
 The 44 project samples produced 50 new warnings. Application B accounted for 43, including 33 in one directory tree.
 Some samples omit tests or project metadata. All previous default diagnostics stayed the same.
+
+### Unused public methods
+
+I added `--warn unused-public-method` to the same 12 replays.
+It found four more removals in Application A. They covered 11 lines across four classes.
+The other projects gave the same results.
+
+| Rules | Flagged definitions | Matches | Matched lines | Precision | Recall |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Previous five | 13 | 7 | 52 | 53.8% | 10.1% |
+| With public methods | 17 | 11 | 63 | 64.7% | 15.9% |
+
+All four matches came from one commit that informed the rule design.
+Two additional pytest commits removed `Source.putaround` and `Source.isparseable`. Both had test callers, so the check stayed silent.
+
+```sh
+python3 scripts/replay.py ../pytest --warn unused-public-method 4a27d7d97 a7303b52d
+```
+
+The first pass flagged 49 methods in 44 project samples.
+In coverage.py, a client builds a method name and looks it up on one of two possible parser types.
+The check now protects both types. It also skips classes with several candidates.
+These changes reduced the count to 15 and kept all four historical matches. Default diagnostics stayed the same.
+Keep this check off by default. Libraries can have external clients and some samples omit tests.
