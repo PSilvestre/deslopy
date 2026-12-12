@@ -231,6 +231,14 @@ fn a_class_guards_what_its_methods_keep_in_step_with_what_it_keeps() {
 }
 
 #[test]
+fn a_builder_exposes_its_product_and_a_record_exposes_the_fields_it_only_copies() {
+    assert_eq!(
+        variant_keys("field_leak", Some("products")),
+        ["field-leak runqueue.queue.build.Event.stop", HEAD, ITEMS]
+    );
+}
+
+#[test]
 fn the_modules_that_define_a_class_or_a_subclass_of_it_are_inside() {
     let inside = run(&project("field_leak", Some("inside"), "inside"), &[]);
     assert!(inside.stdout.contains("items — 3 of 5 access sites"));

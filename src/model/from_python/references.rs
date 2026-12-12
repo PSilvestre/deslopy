@@ -272,11 +272,43 @@ impl<'a> Walk<'a, '_, '_> {
         }
         match around(held.range(), &self.parents[..above]) {
             Around::Copies => Read::Copies,
-            _ if self.resolver.immutable(held) => Read::Copies,
+            _ if self.resolver.immutable(held) => {
+                if item.kind == ItemKind::Field && self.returns_field(expr, item) {
+                    Read::Returns
+                } else {
+                    Read::Copies
+                }
+            }
             Around::Reaches | Around::Hands if self.resolver.project_object(held) => {
                 Read::Navigates
             }
             _ => Read::Works,
+        }
+    }
+
+    /// The method puts its field directly in a returned row or a new instance of its class.
+    fn returns_field(&self, expr: &Expr, item: &Item) -> bool {
+        use AnyNodeRef::{Arguments, ExprCall, ExprDict, Keyword, StmtReturn};
+
+        let Some((receiver, class)) = self.receiver else { return false };
+        let Some(attribute) = expr.as_attribute_expr() else { return false };
+        if item.parent != Some(class)
+            || attribute.value.as_name_expr().is_none_or(|name| name.id != receiver)
+        {
+            return false;
+        }
+        match self.parents.as_slice() {
+            [.., StmtReturn(_), ExprDict(row)] => row
+                .items
+                .iter()
+                .any(|entry| entry.key.is_some() && entry.value.range() == expr.range()),
+            [.., StmtReturn(_), ExprCall(call), Arguments(_)] => {
+                self.resolver.items(&call.func) == [class]
+            }
+            [.., StmtReturn(_), ExprCall(call), Arguments(_), Keyword(keyword)] => {
+                keyword.arg.is_some() && self.resolver.items(&call.func) == [class]
+            }
+            _ => false,
         }
     }
 

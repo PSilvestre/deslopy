@@ -104,6 +104,7 @@ fn outsiders<'g>(model: &Model, graph: &'g Graph) -> Outsiders<'g> {
         if !member && !at_home {
             outside.entry(usage.item).or_default().push(usage);
         } else if usage.user == Some(owner)
+            && usage.read != Read::Returns
             && let Some(method) = working(model, usage)
         {
             methods.used.entry(method).or_default().insert(usage.item);

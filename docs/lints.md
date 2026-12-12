@@ -117,6 +117,9 @@ subclasses: a module hides what it defines.
 - An attribute that only construction sets and no method uses is the class's interface: the
   collaborators that a context object hands out. A property of a frozen class uses nothing that
   can change, so a frozen record with derived properties guards none of its fields.
+- A method can copy an immutable field directly into a returned dictionary value or a new instance
+  of its class. That copy alone does not guard the field. A calculation that uses the field can
+  still guard it.
 - A method that calls along two attributes, `self.shared.pool.take()`, reaches into another
   object. It is a use of that object's attribute, not a forwarder.
 - Compiled types such as `torch.dtype` have no source that shows them immutable. List them in
