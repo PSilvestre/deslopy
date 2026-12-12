@@ -85,15 +85,16 @@ pub(crate) struct Step {
 }
 
 /// Every lint over `model`, of what its scope holds.
-pub(crate) fn check(model: &Model) -> Vec<Diagnostic> {
+pub(crate) fn check(model: &Model, enabled: impl Fn(Lint) -> bool) -> Vec<Diagnostic> {
     let graph = Graph::new(model);
     let mut diagnostics = cycles::check(model);
     diagnostics.extend(tangles::check(model, &graph));
     diagnostics.extend(leaks::check(model, &graph));
     diagnostics.extend(shallow::check(model, &graph));
     diagnostics.extend(layout::check(model));
-    diagnostics.extend(prose::check(model));
+    diagnostics.extend(prose::check(model, &enabled));
     diagnostics.extend(smells::check(model));
+    diagnostics.retain(|d| enabled(d.lint));
     diagnostics
 }
 

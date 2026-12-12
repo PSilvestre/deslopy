@@ -153,7 +153,7 @@ fn sarif_output_describes_every_lint() {
     assert_eq!(value["version"], "2.1.0");
     let driver = &value["runs"][0]["tool"]["driver"];
     assert_eq!(driver["name"], TOOL);
-    assert_eq!(driver["rules"].as_array().unwrap().len(), 30);
+    assert_eq!(driver["rules"].as_array().unwrap().len(), 35);
     assert_eq!(value["runs"][0]["results"], serde_json::json!([]));
 }
 
@@ -1035,6 +1035,138 @@ fn the_subclasses_of_two_classes_that_come_in_pairs_are_a_parallel_hierarchy_tha
     assert!(result.stdout.contains("let each class of one hierarchy hold one of the other"));
     // `Writer` holds the same pairs as `TextWriter`, which is lower, and `Parser` has too few.
     assert_eq!(keys(&project), ["parallel-hierarchy jobs.formats.Reader,jobs.formats.TextWriter"]);
+}
+
+const README_RULES: [&str; 5] =
+    ["empty-claim", "repeated-pitch", "section-bloat", "buried-quickstart", "badge-soup"];
+
+#[test]
+fn readme_checks_are_independent_and_opt_in() {
+    let root = project("clean", None, "readme-options");
+    let pitch = "This tool collects build logs and stores each report in a local directory.";
+    let badges =
+        "[![build](https://img.shields.io/badge/build-pass)](https://example.org) ".repeat(6);
+    let mut sections = String::new();
+    for i in 1..=5 {
+        writeln!(sections, "## Feature {i}\n\nSave time.\n").unwrap();
+    }
+    let details = "Read the manual for details about the file layout. ".repeat(30);
+    let text = format!(
+        "# Kit\n\n{badges}<img src=\"https://ci.example.org/badge.svg\">\n\nBlazing **fast**.\n\n{pitch}\n\n## Details\n\n{pitch}\n\n{details}\n\n{sections}## Usage\n\n```sh\npip install kit\n```\n"
+    );
+    std::fs::write(root.join("README.md"), text).unwrap();
+    assert_eq!(chosen_findings(&root, &README_RULES), [] as [serde_json::Value; 0]);
+    for rule in README_RULES {
+        choose_rules(&root, &[rule]);
+        let hits = chosen_findings(&root, &README_RULES);
+        assert_eq!(hits.len(), 1, "{rule}: {hits:?}");
+        assert_eq!(hits[0]["lint"], rule);
+        assert_eq!(hits[0]["level"], "warning");
+        assert_eq!(hits[0]["file"], "README.md");
+    }
+    choose_rules(&root, &README_RULES);
+    let report = run(&root, &["net", "--json"]);
+    let scoped: serde_json::Value = serde_json::from_str(&report.stdout).unwrap();
+    assert_eq!(scoped["count"], 0);
+}
+
+#[test]
+fn readme_checks_skip_examples_quotes_and_supported_claims() {
+    let root = project("clean", None, "readme-controls");
+    choose_rules(&root, &README_RULES);
+    let text = r"# Kit
+
+Try `pip install kit`.
+
+> Blazing fast with seamless integration.
+
+We are not production-ready.
+
+The parser isn’t blazing fast.
+
+Blazing fast at 300 requests per second.
+
+See the [benchmark](https://example.org) for our blazing fast parser.
+
+```markdown
+Production-ready with seamless integration.
+![badge](badge.svg) ![badge](badge.svg) ![badge](badge.svg) ![badge](badge.svg)
+![badge](badge.svg) ![badge](badge.svg) ![badge](badge.svg) ![badge](badge.svg)
+```
+
+## FAQ
+
+";
+    let questions = "### Can I install this version?\n\nYes.\n\n".repeat(6);
+    let details = "Read the manual for details about the file layout. ".repeat(35);
+    let update = "Fixed a bug in the command that copies large archives to external drives.";
+    let badges = "![build](badge.svg) ".repeat(4);
+    std::fs::write(
+        root.join("README.md"),
+        format!("{text}{questions}{details}\n\n```python\nimport kit\n```\n\n## May\n\n{update}\n\n{badges}\n\n## June\n\n{update}\n\n{badges}\n"),
+    )
+    .unwrap();
+    assert_eq!(chosen_findings(&root, &README_RULES), [] as [serde_json::Value; 0]);
+}
+
+#[test]
+fn readme_limits_apply_to_each_check() {
+    let root = project("clean", None, "readme-limits");
+    choose_rules(&root, &README_RULES);
+    let config = root.join("pyproject.toml");
+    let mut settings = std::fs::read_to_string(&config).unwrap();
+    settings.push_str(
+        "[tool.deslopy.limits]
+repeated-pitch.words = 4
+section-bloat.sections = 2
+section-bloat.words = 4
+buried-quickstart.words = 7
+badge-soup.badges = 1
+",
+    );
+    std::fs::write(&config, settings).unwrap();
+    let text = "# Kit
+
+![build](badge.svg) ![CI](ci/badge.svg)
+
+## Logs
+
+Save all logs locally.
+
+## Privacy
+
+Save all logs locally.
+
+## Start
+
+```python
+import kit
+```
+";
+    std::fs::write(root.join("README.md"), text).unwrap();
+    let hits = chosen_findings(&root, &README_RULES);
+    let names: Vec<_> = hits.iter().map(|d| d["lint"].as_str().unwrap()).collect();
+    assert_eq!(names, README_RULES[1..]);
+}
+
+#[test]
+fn readme_reports_have_stable_keys_and_source_locations() {
+    let root = project("clean", None, "readme-keys");
+    let path = root.join("docs/README.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let body = "# Kit\n\nA production-ready toolkit.\n";
+    std::fs::write(&path, body).unwrap();
+    std::fs::write(root.join("pyproject.toml"), "[tool.deslopy.lints]\nempty-claim = 'error'\n")
+        .unwrap();
+    let report = run(&root, &["--sarif"]);
+    assert_eq!(report.code, Some(1));
+    let sarif: serde_json::Value = serde_json::from_str(&report.stdout).unwrap();
+    let hit = &sarif["runs"][0]["results"][0];
+    assert_eq!(hit["ruleId"], "empty-claim");
+    assert_eq!(hit["locations"][0]["physicalLocation"]["region"]["startLine"], 3);
+    assert_eq!(run(&root, &["--update-baseline", "debt"]).code, Some(0));
+    std::fs::write(path, format!("\n\n{body}")).unwrap();
+    assert_eq!(run(&root, &["--baseline", "debt"]).code, Some(0));
 }
 
 #[test]

@@ -39,6 +39,11 @@ wall-of-text.paragraph-words = 100
 | `wall-of-text.cell-sentences` | 2 | The most sentences in a table cell. |
 | `wall-of-text.heading-commas` | 3 | The commas outside parentheses that make a heading a list. |
 | `wall-of-text.comment-words` | 120 | The most words in a paragraph of a comment or a docstring. |
+| `repeated-pitch.words` | 12 | The fewest words in a repeated sentence. |
+| `section-bloat.sections` | 5 | The fewest adjacent short sections at one heading level. |
+| `section-bloat.words` | 15 | The most words in a short section. |
+| `buried-quickstart.words` | 250 | The most words before the first example. |
+| `badge-soup.badges` | 6 | The most badges in one group. |
 
 Five in mind is between Miller's seven, plus or minus two (1956), and the four chunks that later
 work finds (Cowan, 2001).
@@ -520,3 +525,46 @@ Two functions try the same project functions in order. Each handler receives the
 Each caller returns the first result other than `None`. An exhausted chain returns `None`.
 The check skips truth tests, alternate fallbacks, extra operations, and exception handling.
 A single dispatch function can preserve the order and stop condition. This experimental check defaults to off.
+
+## Experimental README checks
+
+These checks use the same Markdown reader as `wall-of-text`. They run only on the whole project.
+Each check defaults to off. To try them, add these entries to `pyproject.toml`.
+
+```toml
+[tool.deslopy.lints]
+empty-claim = "warn"
+repeated-pitch = "warn"
+section-bloat = "warn"
+buried-quickstart = "warn"
+badge-soup = "warn"
+```
+
+### empty-claim
+
+Look for “blazing fast”, “blazingly fast”, “lightning fast”, “production ready” and “seamless integration”.
+Hyphens and spaces match alike. A link in the block or a number in the sentence suppresses the finding.
+The check skips block quotes, code, and common negations. It cannot assess the quality of the evidence.
+
+### repeated-pitch
+
+A sentence from the first 100 words of prose appears under another heading.
+The check compares sentences of at least 12 words and ignores case and whitespace.
+It skips sentences with inline code. It does not detect paraphrases.
+
+### section-bloat
+
+Five consecutive headings at the same level have at most one short paragraph each.
+A short paragraph has at most 15 words. Questions, links, lists, examples and tables interrupt the run.
+Consider a single list when each heading introduces one fact.
+
+### buried-quickstart
+
+More than 250 words of paragraphs and list items precede the first example.
+The check recognizes shell and Python code blocks and common commands such as `pip install` and `uvx`.
+It skips documents without a recognized example. It does not run commands.
+
+### badge-soup
+
+More than six badges appear together, with at most two intervening lines between adjacent badges.
+The check recognizes common badge URLs in Markdown images and HTML image tags. It skips Markdown tables.

@@ -177,6 +177,11 @@ Coding agents, in `AGENTS.md`:
 | `repeated-state-scope` | Methods save, change, and restore the same state. | off |
 | `repeated-property` | Three typed properties read and write their own keys in one mapping. | off |
 | `repeated-handler-chain` | Functions call the same handlers in order until one returns a result. | off |
+| `empty-claim` | A promotional phrase in the README lacks a measurement or link. | off |
+| `repeated-pitch` | Another README section repeats a sentence from the introduction. | off |
+| `section-bloat` | Five consecutive short sections could form a list. | off |
+| `buried-quickstart` | More than 250 words precede the first command or example. | off |
+| `badge-soup` | The README groups more than six badges together. | off |
 
 The `repeated-operation` key includes the calls with parameter names replaced by positions.
 If you enabled this check before 0.6.2, review the new keys and update its baseline and allow entries.

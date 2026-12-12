@@ -77,4 +77,9 @@ rules! {
     RepeatedStateScope, "repeated-state-scope", Off, "Methods save and restore the same temporary state";
     RepeatedProperty, "repeated-property", Off, "Properties repeat the same mapping access";
     RepeatedHandlerChain, "repeated-handler-chain", Off, "Functions repeat the same ordered handlers";
+    EmptyClaim, "empty-claim", Off, "The README makes a promotional claim without supporting detail";
+    RepeatedPitch, "repeated-pitch", Off, "The README repeats a description across sections";
+    SectionBloat, "section-bloat", Off, "Several short README sections could form one list";
+    BuriedQuickstart, "buried-quickstart", Off, "The first example follows a long introduction";
+    BadgeSoup, "badge-soup", Off, "A cluster of badges crowds the README";
 }

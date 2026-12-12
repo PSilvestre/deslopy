@@ -211,11 +211,11 @@ fn run(options: Options) -> Result<bool, Error> {
     let allow = options.allow.as_deref().map(List::allow).transpose()?;
     let baseline = options.baseline.as_deref().map(List::baseline).transpose()?;
     let scope = options.scope.as_deref();
-    let experiments = lint::experiments(|lint| levels.of(lint) != Level::Off);
+    let enabled = |lint| levels.of(lint) != Level::Off;
+    let experiments = lint::experiments(enabled);
     let mut model = model::build(&root, &project, options.python.as_deref(), scope, experiments)?;
     let history = log.read(&mut model)?;
-    let mut all = lint::check(&model);
-    all.retain(|diagnostic| levels.of(diagnostic.lint) != Level::Off);
+    let mut all = lint::check(&model, enabled);
     if let Some(history) = &history {
         history.weigh(&model, &mut all);
     }

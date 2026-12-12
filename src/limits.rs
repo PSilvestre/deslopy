@@ -93,13 +93,18 @@ pub(crate) enum Limit {
     CellSentences,
     /// A heading with this many commas outside parentheses lists things.
     HeadingCommas,
+    PitchWords,
+    ShortSections,
+    SectionWords,
+    IntroWords,
+    Badges,
 }
 
 /// From one to as many as there are.
 const ANY: RangeInclusive<usize> = 1..=usize::MAX;
 
 impl Limit {
-    const ALL: [Limit; 24] = [
+    const ALL: [Limit; 29] = [
         Limit::HeldInMind,
         Limit::Shown,
         Limit::DirectoryMembers,
@@ -124,6 +129,11 @@ impl Limit {
         Limit::CellWords,
         Limit::CellSentences,
         Limit::HeadingCommas,
+        Limit::PitchWords,
+        Limit::ShortSections,
+        Limit::SectionWords,
+        Limit::IntroWords,
+        Limit::Badges,
     ];
 
     /// Its key in `[tool.deslopy.limits]`, its default, and what a project can set.
@@ -153,6 +163,11 @@ impl Limit {
             Limit::CellWords => ("wall-of-text.cell-words", 40, ANY),
             Limit::CellSentences => ("wall-of-text.cell-sentences", 2, ANY),
             Limit::HeadingCommas => ("wall-of-text.heading-commas", 3, ANY),
+            Limit::PitchWords => ("repeated-pitch.words", 12, ANY),
+            Limit::ShortSections => ("section-bloat.sections", 5, 2..=usize::MAX),
+            Limit::SectionWords => ("section-bloat.words", 15, ANY),
+            Limit::IntroWords => ("buried-quickstart.words", 250, ANY),
+            Limit::Badges => ("badge-soup.badges", 6, ANY),
         }
     }
 

@@ -8,9 +8,11 @@
 //! the code means. A comment holds more than a README's paragraph, so the
 //! limit is higher.
 
+mod readme;
+
 use std::collections::BTreeSet;
 
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use super::{Diagnostic, Lint, Location, Picture, clickable, listed};
 use crate::limits::Limit;
@@ -20,12 +22,15 @@ use crate::model::{Document, Model, Paragraph};
 const ABBREVIATIONS: [&str; 13] =
     ["e.g", "i.e", "etc", "vs", "cf", "inc", "ltd", "approx", "mr", "ms", "dr", "no", "al"];
 
-pub(super) fn check(model: &Model) -> Vec<Diagnostic> {
+pub(super) fn check(model: &Model, enabled: &dyn Fn(Lint) -> bool) -> Vec<Diagnostic> {
     // The README concerns the whole project, not one package of it.
     let mut found = match &model.readme {
-        Some(readme) if model.scope.is_none() => report(readme),
+        Some(readme) if model.scope.is_none() => report(readme, enabled),
         _ => Vec::new(),
     };
+    if !enabled(Lint::WallOfText) {
+        return found;
+    }
     let long = |paragraph: &&Paragraph| {
         model.in_scope(paragraph.module) && words(&paragraph.text) > Limit::CommentWords.get()
     };
@@ -77,7 +82,7 @@ enum Kind {
     Paragraph,
     Item,
     Cell,
-    Heading,
+    Heading(HeadingLevel),
     /// Code, a table, a picture, a line: something to scan, with no text to read.
     Other,
 }
@@ -92,6 +97,8 @@ struct Block {
     list: usize,
     /// For an item: whether it starts with a code span.
     keyed: bool,
+    quoted: bool,
+    linked: bool,
 }
 
 impl Block {
@@ -131,10 +138,12 @@ struct Reader {
     /// The outermost lists begun, and how deep the reader is in lists.
     lists: usize,
     depth: usize,
+    features: readme::Features,
+    quotes: usize,
 }
 
 impl Reader {
-    fn read(text: &str) -> Vec<Block> {
+    fn read(text: &str, enabled: &dyn Fn(Lint) -> bool) -> Self {
         let starts: Vec<usize> =
             std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1)).collect();
         let line = |offset: usize| {
@@ -142,8 +151,15 @@ impl Reader {
                 .expect("fewer than 2^32 lines")
         };
         let mut reader = Reader::default();
+        let observe = enabled(Lint::BadgeSoup) || enabled(Lint::BuriedQuickstart);
         for (event, range) in Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter() {
             let lines = (line(range.start), line(range.end.max(range.start + 1) - 1));
+            if observe
+                && reader.quotes == 0
+                && !reader.sink().is_some_and(|i| reader.blocks[i].kind == Kind::Cell)
+            {
+                reader.features.observe(&event, lines.0, &text[range]);
+            }
             match event {
                 Event::Start(tag) => reader.start(&tag, lines),
                 Event::End(tag) => reader.end(tag),
@@ -156,7 +172,7 @@ impl Reader {
                 _ => {}
             }
         }
-        reader.blocks
+        reader
     }
 
     fn start(&mut self, tag: &Tag, lines: (u32, u32)) {
@@ -168,7 +184,17 @@ impl Reader {
             Tag::Paragraph => self.block(Kind::Paragraph, lines),
             Tag::Item => self.block(Kind::Item, lines),
             Tag::TableCell => self.block(Kind::Cell, lines),
-            Tag::Heading { .. } => self.block(Kind::Heading, lines),
+            Tag::Heading { level, .. } => self.block(Kind::Heading(*level), lines),
+            Tag::BlockQuote(_) => {
+                self.quotes += 1;
+                Sink::Outer
+            }
+            Tag::Link { .. } => {
+                if let Some(at) = self.sink() {
+                    self.blocks[at].linked = true;
+                }
+                Sink::Outer
+            }
             Tag::Table(_) => {
                 self.block(Kind::Other, lines);
                 Sink::Outer
@@ -189,6 +215,7 @@ impl Reader {
     }
 
     fn end(&mut self, tag: TagEnd) {
+        self.quotes -= usize::from(matches!(tag, TagEnd::BlockQuote(_)));
         self.depth -= usize::from(matches!(tag, TagEnd::List(_)));
         // A paragraph with no words holds only pictures or badges.
         if let Some(Sink::Block(at)) = self.open.pop()
@@ -225,7 +252,15 @@ impl Reader {
 
     fn block(&mut self, kind: Kind, lines: (u32, u32)) -> Sink {
         let (text, list, keyed) = (String::new(), self.lists, false);
-        self.blocks.push(Block { kind, lines, text, list, keyed });
+        self.blocks.push(Block {
+            kind,
+            lines,
+            text,
+            list,
+            keyed,
+            quoted: self.quotes > 0,
+            linked: false,
+        });
         Sink::Block(self.blocks.len() - 1)
     }
 }
@@ -268,6 +303,7 @@ enum Check {
     Stretch,
     Cell,
     Heading,
+    Advice(Lint, &'static str),
 }
 
 impl Check {
@@ -279,6 +315,7 @@ impl Check {
             Check::Stretch => "stretch",
             Check::Cell => "cell",
             Check::Heading => "heading",
+            Check::Advice(lint, _) => lint.name(),
         }
     }
 
@@ -297,6 +334,7 @@ impl Check {
                 "keep one sentence in the cell, and move the details to a note or to docs/"
             }
             Check::Heading => "name one thing in the heading, and list the others under it",
+            Check::Advice(_, help) => help,
         }
     }
 }
@@ -316,15 +354,20 @@ impl Found {
     }
 }
 
-fn report(readme: &Document) -> Vec<Diagnostic> {
-    let blocks = Reader::read(&readme.text);
-    let mut found: Vec<Found> = blocks.iter().filter_map(block).collect();
-    found.extend(lists(&blocks));
-    found.extend(stretches(&blocks));
+fn report(readme: &Document, enabled: &dyn Fn(Lint) -> bool) -> Vec<Diagnostic> {
+    let Reader { blocks, features, .. } = Reader::read(&readme.text, enabled);
+    let mut found = Vec::new();
+    if enabled(Lint::WallOfText) {
+        found.extend(blocks.iter().filter_map(block));
+        found.extend(lists(&blocks));
+        found.extend(stretches(&blocks));
+    }
+    let mut found = merged(found);
+    readme::check(&blocks, &features, enabled, &mut found);
     let lines: Vec<&str> = readme.text.lines().collect();
     // By key, the first place, and the lines of the others.
     let mut places: Vec<(String, Found, Vec<u32>)> = Vec::new();
-    for place in merged(found) {
+    for place in found {
         let key = format!(
             "{}#{}:{}",
             readme.path,
@@ -353,7 +396,10 @@ fn report(readme: &Document) -> Vec<Diagnostic> {
             let quoted =
                 lines.iter().skip(first as usize - 1).take((last - first + 1).min(6) as usize);
             Diagnostic {
-                lint: Lint::WallOfText,
+                lint: match place.check {
+                    Check::Advice(lint, _) => lint,
+                    _ => Lint::WallOfText,
+                },
                 key,
                 message: place.message,
                 location: Some(location(first)),
@@ -386,7 +432,7 @@ fn block(block: &Block) -> Option<Found> {
             );
             Some(Found::new(Check::Cell, block.lines, message))
         }
-        Kind::Heading => {
+        Kind::Heading(_) => {
             let commas = outside_parentheses(&block.text).matches(',').count();
             let message =
                 format!("a heading that lists {} things: a heading names one", commas + 1);
@@ -484,8 +530,10 @@ fn merged(mut found: Vec<Found>) -> Vec<Found> {
 
 /// The anchor that GitHub gives the heading over `line`: empty before the first heading.
 fn section(blocks: &[Block], lines: &[&str], line: u32) -> String {
-    let heading =
-        blocks.iter().rev().find(|block| block.kind == Kind::Heading && block.lines.0 <= line);
+    let heading = blocks
+        .iter()
+        .rev()
+        .find(|block| matches!(block.kind, Kind::Heading(_)) && block.lines.0 <= line);
     let Some(heading) = heading else { return String::new() };
     let text = lines[heading.lines.0 as usize - 1].trim_start_matches('#').trim();
     let lower = text.to_lowercase();
