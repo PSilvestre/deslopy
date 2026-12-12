@@ -9,6 +9,7 @@ mod levels;
 mod limits;
 mod lint;
 mod model;
+mod rules;
 mod words;
 
 use std::cmp::Reverse;

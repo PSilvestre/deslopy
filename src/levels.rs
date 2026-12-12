@@ -18,26 +18,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::lint::Lint;
-
-/// The most first: a report shows the errors first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Level {
-    Error,
-    Warn,
-    Off,
-}
-
-impl Level {
-    /// `error`, `warning` or `none`, as SARIF and rustc write it.
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Level::Error => "error",
-            Level::Warn => "warning",
-            Level::Off => "none",
-        }
-    }
-}
+pub(crate) use crate::rules::Level;
+use crate::rules::Lint;
 
 #[derive(Debug, Default)]
 pub(crate) struct Levels(BTreeMap<Lint, Level>);
@@ -68,26 +50,6 @@ impl Levels {
     }
 
     pub(crate) fn of(&self, lint: Lint) -> Level {
-        let default = match lint {
-            Lint::LoneInterface
-            | Lint::Navigation
-            | Lint::PassThroughParameter
-            | Lint::RepeatedSwitch
-            | Lint::CopiedOverride
-            | Lint::ParallelHierarchy
-            | Lint::WallOfText => Level::Warn,
-            Lint::RepeatedOperation
-            | Lint::DataClump
-            | Lint::UnusedReturn
-            | Lint::RepeatedTraversal
-            | Lint::RepeatedAdapter
-            | Lint::ConstructorFamily
-            | Lint::DataclassCopy
-            | Lint::RepeatedStateScope
-            | Lint::RepeatedProperty
-            | Lint::RepeatedHandlerChain => Level::Off,
-            _ => Level::Error,
-        };
-        self.0.get(&lint).copied().unwrap_or(default)
+        self.0.get(&lint).copied().unwrap_or_else(|| lint.level())
     }
 }

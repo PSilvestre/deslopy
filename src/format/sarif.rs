@@ -64,63 +64,13 @@ fn rule_descriptor(lint: Lint, levels: &Levels) -> Value {
     json!({
         "id": lint.name(),
         "shortDescription": {
-            "text": short_description(lint),
+            "text": lint.description(),
         },
         "defaultConfiguration": {
             "enabled": levels.of(lint) != Level::Off,
             "level": levels.of(lint).name(),
         },
     })
-}
-
-fn rule_index(lint: Lint) -> usize {
-    Lint::ALL
-        .iter()
-        .position(|&candidate| candidate == lint)
-        .expect("every lint is listed in Lint::ALL")
-}
-
-fn short_description(lint: Lint) -> &'static str {
-    match lint {
-        Lint::ModuleCycle => "Modules depend on each other in a cycle",
-        Lint::Tangle => {
-            "Items depend on each other in a cycle across modules or beyond what fits in mind"
-        }
-        Lint::FieldLeak => "A class attribute is worked on outside its class",
-        Lint::Navigation => "Code outside a class reaches through one of its parts",
-        Lint::ShallowModule => {
-            "A module exposes too much of its interface relative to what it hides"
-        }
-        Lint::WideDirectory => "A directory holds too many files and subdirectories",
-        Lint::LongFile => "A source file exceeds the maximum line count",
-        Lint::CompatShim => "Code is kept only for old callers",
-        Lint::OverValidation => "A function checks for a value that no caller passes",
-        Lint::CommentNoise => "A comment points elsewhere, keeps history or repeats its code",
-        Lint::LoneInterface => "An interface has one implementation",
-        Lint::TemporalInterface => "A class makes its callers call its methods in an order",
-        Lint::DataclassCopy => "A second constructor changes one dataclass field",
-        Lint::RepeatedStateScope => "Methods save and restore the same temporary state",
-        Lint::RepeatedProperty => "Properties repeat the same mapping access",
-        Lint::RepeatedHandlerChain => "Functions repeat the same ordered handlers",
-        Lint::RepeatedTraversal => "Methods repeat the same traversal of their children",
-        Lint::RepeatedAdapter => "Functions repeat a capability check and its fallback",
-        Lint::ConstructorFamily => "Separate switches choose matching families of constructors",
-        Lint::RepeatedOperation => "Independent clients repeat an operation on the same type",
-        Lint::DataClump => "Several parameters travel together through multiple calls",
-        Lint::UnusedReturn => "All known production calls discard a private function’s result",
-        Lint::LiteralFlag => "A function branches on a boolean that each call writes as a literal",
-        Lint::PassThroughParameter => {
-            "Functions in a row hand a parameter on, and none of them uses it"
-        }
-        Lint::TimeInTest => "A test waits for real time to pass, or reads the real clock",
-        Lint::WideClass => "A class sets up more attributes than a reader can follow",
-        Lint::RepeatedSwitch => "Several functions switch on the same kinds",
-        Lint::CopiedOverride => "Sibling classes repeat the same statements in an override",
-        Lint::ParallelHierarchy => "The subclasses of two classes come in pairs",
-        Lint::WallOfText => {
-            "Text in the README, a comment or a docstring that a reader cannot scan"
-        }
-    }
 }
 
 fn result_json(diagnostic: &Diagnostic, levels: &Levels) -> Value {
@@ -132,7 +82,7 @@ fn result_json(diagnostic: &Diagnostic, levels: &Levels) -> Value {
 
     let mut out = json!({
         "ruleId": diagnostic.lint.name(),
-        "ruleIndex": rule_index(diagnostic.lint),
+        "ruleIndex": diagnostic.lint as usize,
         "level": levels.of(diagnostic.lint).name(),
         "message": {
             "text": message,
