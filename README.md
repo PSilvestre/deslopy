@@ -172,11 +172,12 @@ Coding agents, in `AGENTS.md`:
 | `redundant-model` | A converter copies every field between matching dataclasses. | warn |
 | `unnecessary-factory` | A private function passes its arguments directly to one constructor. | warn |
 | `duplicate-policy` | Functions in separate modules repeat the same decision. | warn |
+| `redundant-conversion` | A list or tuple constructor repeats a conversion. | warn |
 | `constant-argument` | At least two calls pass the same literal to a parameter. | off |
 | `unused-parameter` | A function never reads the value that a caller supplies. | off |
 | `single-use-abstraction` | A private helper wraps one expression for one call in its module. | off |
 | `dead-branch` | All known calls pass the same boolean to a condition. | off |
-| `redundant-conversion` | A collection constructor consumes a temporary list or tuple. | off |
+| `temporary-list` | A tuple consumes a list comprehension. | off |
 | `repeated-operation` | Two client modules repeat the same pair of method calls on one object. | off |
 | `data-clump` | Three or more parameters travel together through two calls across modules. | off |
 | `unused-return-value` | Every known caller discards a private function's result. | off |

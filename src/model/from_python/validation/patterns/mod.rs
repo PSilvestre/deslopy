@@ -25,6 +25,7 @@ pub(in crate::model::from_python) type Check =
 pub(in crate::model::from_python) fn field_checks(checks: &Checks) -> Vec<Check> {
     [
         (Smell::RedundantConversion, conversions::find as Check),
+        (Smell::TemporaryList, conversions::temporary_lists),
         (Smell::DataclassCopy, dataclass_copy::find),
         (Smell::RedundantModel, dataclass_copy::conversions),
         (Smell::RepeatedProperty, properties::find),

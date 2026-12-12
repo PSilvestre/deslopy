@@ -153,7 +153,7 @@ fn sarif_output_describes_every_lint() {
     assert_eq!(value["version"], "2.1.0");
     let driver = &value["runs"][0]["tool"]["driver"];
     assert_eq!(driver["name"], TOOL);
-    assert_eq!(driver["rules"].as_array().unwrap().len(), 45);
+    assert_eq!(driver["rules"].as_array().unwrap().len(), 46);
     assert_eq!(value["runs"][0]["results"], serde_json::json!([]));
 }
 
@@ -1773,37 +1773,44 @@ const ABSTRACTIONS: [&str; 5] = [
     "duplicate-policy",
 ];
 
-#[test]
-fn abstraction_checks_warn_by_default_and_can_be_disabled_independently() {
-    let root = project("abstractions", None, "abstraction-levels");
-    assert_eq!(run(&root, &["--json"]).code, Some(0));
-    let defaults = chosen_findings(&root, &ABSTRACTIONS);
-    assert_eq!(defaults.len(), ABSTRACTIONS.len(), "{defaults:?}");
-    for (rule, detail) in ABSTRACTIONS.into_iter().zip([
-        "gateway",
-        "checkout._format(mode)",
-        "orders.convert Order -> Ticket",
-        "checkout._create",
-        "p0 >= 8 and p1 > 20",
-    ]) {
+fn check_warning_levels<const N: usize>(root: &Path, rules: [&str; N], details: [&str; N]) {
+    let set = |rule, level| {
+        std::fs::write(
+            root.join("pyproject.toml"),
+            format!("[tool.deslopy.lints]\n{rule} = '{level}'\n"),
+        )
+        .unwrap();
+    };
+    assert_eq!(run(root, &["--json"]).code, Some(0));
+    let defaults = chosen_findings(root, &rules);
+    assert_eq!(defaults.len(), N, "{defaults:?}");
+    for (rule, detail) in rules.into_iter().zip(details) {
         let hit = defaults.iter().find(|hit| hit["lint"] == rule).unwrap();
         assert_eq!(hit["level"], "warning");
         assert!(hit["key"].as_str().unwrap().contains(detail), "{hit:?}");
-        std::fs::write(
-            root.join("pyproject.toml"),
-            format!("[tool.deslopy.lints]\n{rule} = 'off'\n"),
-        )
-        .unwrap();
-        let hits = chosen_findings(&root, &ABSTRACTIONS);
-        assert_eq!(hits.len(), defaults.len() - 1);
+        set(rule, "off");
+        let hits = chosen_findings(root, &rules);
+        assert_eq!(hits.len(), N - 1);
         assert!(hits.iter().all(|hit| hit["lint"] != rule));
     }
-    std::fs::write(
-        root.join("pyproject.toml"),
-        "[tool.deslopy.lints]\nduplicate-policy = 'error'\n",
-    )
-    .unwrap();
-    assert_eq!(run(&root, &["--json"]).code, Some(1));
+    set(rules[N - 1], "error");
+    assert_eq!(run(root, &["--json"]).code, Some(1));
+}
+
+#[test]
+fn abstraction_checks_warn_by_default_and_can_be_disabled_independently() {
+    let root = project("abstractions", None, "abstraction-levels");
+    check_warning_levels(
+        &root,
+        ABSTRACTIONS,
+        [
+            "gateway",
+            "checkout._format(mode)",
+            "orders.convert Order -> Ticket",
+            "checkout._create",
+            "p0 >= 8 and p1 > 20",
+        ],
+    );
 }
 
 #[test]
@@ -1840,13 +1847,8 @@ fn callbacks_and_public_interfaces_can_have_unseen_callers() {
     assert!(hits.is_empty(), "{hits:?}");
 }
 
-const REDUCTIONS: [&str; 5] = [
-    "constant-argument",
-    "unused-parameter",
-    "single-use-abstraction",
-    "dead-branch",
-    "redundant-conversion",
-];
+const REDUCTIONS: [&str; 4] =
+    ["constant-argument", "unused-parameter", "single-use-abstraction", "dead-branch"];
 
 #[test]
 fn reductions_show_one_edit_per_parameter_and_the_relevant_calls() {
@@ -1854,13 +1856,12 @@ fn reductions_show_one_edit_per_parameter_and_the_relevant_calls() {
     assert_eq!(chosen_findings(&root, &REDUCTIONS), [] as [serde_json::Value; 0]);
     choose_rules(&root, &REDUCTIONS);
     let hits = chosen_findings(&root, &REDUCTIONS);
-    assert_eq!(hits.len(), 5, "{hits:?}");
+    assert_eq!(hits.len(), REDUCTIONS.len(), "{hits:?}");
     for (lint, key) in REDUCTIONS.into_iter().zip([
         "rates._price(scale)",
         "rates._round(places)",
         "rates._units",
         "rates._display(verbose)",
-        "rates: tuple(list(values))",
     ]) {
         assert!(
             hits.iter()
@@ -1896,12 +1897,12 @@ fn incomplete_scans_skip_reductions_that_need_callers() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|hit| REDUCTIONS[..4].iter().all(|rule| hit["lint"] != *rule))
+            .all(|hit| REDUCTIONS.iter().all(|rule| hit["lint"] != *rule))
     );
 }
 
 #[test]
-fn reductions_preserve_callbacks_reassigned_conditions_and_custom_constructors() {
+fn reductions_preserve_callbacks_and_reassigned_conditions() {
     let root = project("reductions", Some("controls"), "reduction-controls");
     choose_rules(&root, &REDUCTIONS);
     // Both calls pass False, but the function reassigns the parameter before the branch.
@@ -1912,13 +1913,34 @@ fn reductions_preserve_callbacks_reassigned_conditions_and_custom_constructors()
 }
 
 #[test]
+fn redundant_conversions_warn_by_default_and_respect_levels() {
+    let root = project("reductions", None, "conversion-levels");
+    check_warning_levels(&root, ["redundant-conversion"], ["rates: tuple(list(values))"]);
+}
+
+#[test]
+fn conversions_distinguish_repeated_construction_from_a_generator_tradeoff() {
+    let root = project("reductions", Some("controls"), "conversion-shapes");
+    let rules = ["redundant-conversion", "temporary-list"];
+    let hits = chosen_findings(&root, &rules);
+    assert_eq!(hits.len(), 4, "{hits:?}");
+    assert!(hits.iter().all(|hit| hit["lint"] == rules[0]));
+    for expr in ["list([1])", "tuple((1, 2))", "list(tuple(xs))", "tuple(tuple(x for x in xs))"] {
+        assert!(hits.iter().any(|hit| hit["key"] == format!("build: {expr}")), "{hits:?}");
+    }
+    choose_rules(&root, &["temporary-list"]);
+    let hits = chosen_findings(&root, &["temporary-list"]);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["key"], "build: tuple([x for x in xs])");
+}
+
+#[test]
 fn conversion_keys_survive_line_breaks_and_comments() {
     let root = project("reductions", None, "conversion-stability");
     let rules = ["redundant-conversion"];
-    choose_rules(&root, &rules);
     let path = root.join("rates.py");
     let mut keys = Vec::new();
-    for expr in ["tuple([x for x in xs])", "tuple([x  # item\n for x in xs])"] {
+    for expr in ["list([x for x in xs])", "list([x  # item\n for x in xs])"] {
         std::fs::write(&path, format!("def build(xs):\n    return {expr}\n")).unwrap();
         let hits = chosen_findings(&root, &rules);
         assert_eq!(hits.len(), 1);

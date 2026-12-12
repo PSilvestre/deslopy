@@ -111,8 +111,10 @@ rules! {
         select SingleUseAbstraction, "the call is at", "inline the expression if the name adds no meaning";
     DeadBranch, "dead-branch", Off, "All known calls select the same arm of a condition"
         select DeadBranch, "the calls are at", "check external callers before removing the unused arm";
-    RedundantConversion, "redundant-conversion", Off, "A collection constructor consumes a temporary sequence"
-        select RedundantConversion, "also at", "consider passing the iterable directly if iteration order and timing are safe";
+    RedundantConversion, "redundant-conversion", Warn, "A list or tuple constructor repeats a conversion"
+        select RedundantConversion, "also at", "keep only the constructor or literal that produces the required sequence";
+    TemporaryList, "temporary-list", Off, "A tuple consumes a list comprehension"
+        select TemporaryList, "also at", "a generator can reduce peak memory, but check speed and exception behavior";
     RepeatedOperation, "repeated-operation", Off, "Independent clients repeat an operation on the same type"
         select RepeatedOperation, "the other clients are at", "give the receiver one method for the shared operation";
     DataClump, "data-clump", Off, "Several parameters travel together through multiple calls"

@@ -467,6 +467,23 @@ The expression must contain two comparisons and a number or string. Calls, attri
 The check compares parameters by position. The report uses `p0` for the first parameter and `p1` for the second.
 Share one predicate only when both decisions must change together.
 
+## redundant-conversion
+
+A built-in `list` or `tuple` constructor consumes another list or tuple constructor.
+The check also finds a constructor around a literal of the same type, or `list` around a list comprehension.
+Keep the expression that gives the required result.
+
+| Before | After |
+| --- | --- |
+| `list(["int", "float"])` | `["int", "float"]` |
+| `tuple(tuple(decode(p) for p in parts))` | `tuple(decode(p) for p in parts)` |
+| `tuple(list(items))` | `tuple(items)` |
+| `list([item.id for item in items])` | `[item.id for item in items]` |
+
+The check skips calls that discard the result. A bare call can keep an object alive.
+It also skips custom constructors, argument unpacking, and conversions to mappings or sets.
+Check identity before removing a copy. For example, `tuple(items)` can return the original tuple.
+
 ## Experimental simplifications
 
 These checks default to off. Enable each check separately.
@@ -477,7 +494,7 @@ constant-argument = "warn"
 unused-parameter = "warn"
 single-use-abstraction = "warn"
 dead-branch = "warn"
-redundant-conversion = "warn"
+temporary-list = "warn"
 ```
 
 The first four checks require a complete scan and at least one known call.
@@ -509,12 +526,11 @@ At least two known calls supply the same boolean. The function tests the paramet
 The test can include `not`. The check skips reassigned parameters. It does not infer conditions from comparisons.
 For example, if all calls pass `verbose=False`, check whether you can remove the body of `if verbose:`.
 
-### redundant-conversion
+### temporary-list
 
-A built-in collection constructor consumes a temporary list or tuple. For example, `tuple(list(xs))` can often become `tuple(xs)`.
-The check also finds list comprehensions inside `list` and `tuple`.
-Keep the intermediate list if eager evaluation affects exceptions, mutation or iteration order.
-A generator expression can change how Python handles `StopIteration`.
+The check finds `tuple([f(x) for x in xs])`. It skips asynchronous comprehensions.
+A generator can save memory for large inputs. The list can be faster, especially for small inputs.
+Measure the effect before changing the code. A generator can also change how Python handles `StopIteration`.
 
 ## repeated-operation
 

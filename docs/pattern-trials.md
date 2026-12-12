@@ -266,7 +266,7 @@ Use Python 3.12 or later and a checkout that contains each commit and its first 
 ```sh
 cargo build --profile quick --locked
 python3 scripts/replay.py ../pytest --warn unused-parameter 537086ad6 166a857f3
-python3 scripts/replay.py ../tinygrad --warn redundant-conversion 1732f1ba83d9481c2d3a510cfa8877b386c25414
+python3 scripts/replay.py ../tinygrad --warn temporary-list 1732f1ba83d9481c2d3a510cfa8877b386c25414
 ```
 
 Repeat `--warn` to enable more rules. Use `--binary` to compare builds and `--python` to select the project environment.
@@ -277,6 +277,7 @@ Scan times exclude Git operations. Net lines count deletions minus additions acr
 ### Eight changes across four projects
 
 I selected five simplifications, two controls and one behavior change. The table counts each commit once.
+The tables record the original checks at `d76aeef`. The current `temporary-list` rule covers the tinygrad example.
 
 | Project and change | Expected result | Observed result with all five checks | Net lines removed |
 | --- | --- | --- | ---: |
@@ -318,3 +319,53 @@ For example, Pydantic overwrites `obj` in `_resolve_self_type`. Its public `Colo
 The sample gives each rule equal weight. The 12 promising edits are a review judgment. We did not apply or test them.
 Keep these rules off by default. Try conversion edits in two independent projects first.
 The five warnings introduced in 0.7.0 still had no matches on the 34 projects. Their defaults stay unchanged.
+
+## Conversion trials
+
+The original 16 findings all involved `tuple` around a list comprehension.
+Replacing that list with a generator trades speed for possible memory savings.
+Those suggestions now use the opt-in `temporary-list` rule.
+
+### Changes in temporary copies
+
+The table gives the test results before and after each edit. Each pair had the same outcome.
+
+| Project | Edit | Tests |
+| --- | --- | --- |
+| Scour 0.38.2 | Remove `list` around two list literals in the SVG parsers | 264 passed |
+| Hyperlink 21.0.0 | Remove the outer `tuple` when decoding user information | 132 passed, one Hypothesis health check failed |
+| dnspython 2.9.1 | Remove three lists when constructing immutable record sets | 1,568 passed, 151 skipped with network tests off |
+| Packaging 26.4 | Use a generator for the specifier tuple | 64,207 passed, 446 deselected by the project |
+| Glances 5.0.0 | Use generators for two version tuples | 46 process and version tests passed, one HTTP status test failed |
+
+Hyperlink's hostname strategy discarded too many inputs with its pinned dependencies and seed 73.
+Its 119 tests outside the Hypothesis module passed on both runs.
+Glances returned HTTP 400 to the test client on both runs.
+
+The Packaging source explicitly favors the list for speed.
+I timed `SpecifierSet` with three existing `Specifier` objects on CPython 3.13.14.
+Across 11 alternating runs of 50,000 calls, median time rose from 915 to 1,201 nanoseconds per call.
+Passing the tests alone gives insufficient evidence for that edit.
+
+### Default warning
+
+The narrower `redundant-conversion` warning found the three wrappers in Scour and Hyperlink. All three findings cleared after the edits.
+The warning excludes calls that discard their result. For example, mypy deliberately uses `list([res])` to keep an object alive.
+The check skips set and dictionary constructors. Hashing during iteration can change behavior.
+For example, `dict(list(mapping))` consumes keys, while `dict(mapping)` copies entries.
+
+The warning found no other examples in the original 34 projects or ten additional packages.
+The additional sample contained attrs, pluggy, Black, pip-tools, mypy, coverage, SQLAlchemy, pyparsing, Django and Starlette.
+The opt-in rule found 35 temporary lists in SQLAlchemy and 13 in Django.
+These samples give limited evidence about how often the default warning will help.
+
+I compared the quick build at `d76aeef` with the new defaults.
+Each build had one warm-up scan and five measured scans per package. I alternated the order and disabled history.
+
+| Package | Earlier median (s) | New median (s) |
+| --- | ---: | ---: |
+| pluggy 1.7.0 | 0.085 | 0.083 |
+| Black 26.12.0 | 0.263 | 0.264 |
+| mypy 2.4.1 | 1.149 | 1.201 |
+| SQLAlchemy 2.1.10 | 2.632 | 2.606 |
+| Django 6.1.4 | 1.363 | 1.355 |
