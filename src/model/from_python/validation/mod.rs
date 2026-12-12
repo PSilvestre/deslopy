@@ -228,7 +228,8 @@ impl Seen {
         let names = (all.iter())
             .map(|(parameter, at)| (parameter.parameter.name.to_string(), *at))
             .collect();
-        let (mut passed, used) = handed_on(function);
+        let (mut passed, used) =
+            handed_on(function, self.experiments.contains(&Smell::DataClump).then_some(resolver));
         // What the function works on: its first parameter, after `self` or `cls`.
         let receiver = all
             .first()
@@ -424,22 +425,33 @@ impl Seen {
         }
     }
 
-    pub(super) fn test_uses(&mut self, body: &[Stmt], resolver: &Resolver<'_, '_>, model: &Model) {
+    pub(super) fn test_uses(&mut self, body: &[Stmt], resolver: &Resolver<'_, '_>) {
         if !self.experiments.contains(&Smell::UnusedReturn) {
             return;
         }
+        // A test can import a private function under a public name.
+        let mut aliases = HashSet::new();
+        for statement in super::definitions::statements(body) {
+            if let Stmt::ImportFrom(import) = statement {
+                aliases.extend(import.names.iter().filter_map(|alias| alias.asname.as_deref()));
+            }
+        }
         ruff_python_ast::helpers::any_over_body(body, |expr| {
-            match expr {
-                Expr::Name(_) | Expr::Attribute(_) => {
-                    for item in resolver.items(expr) {
-                        self.outside_use(bare(&model.items[item.index()].name));
-                    }
-                    if let Some(name) = last_name(expr) {
-                        self.outside_use(name);
+            if let Expr::StringLiteral(s) = expr {
+                self.outside_use(s.value.to_str());
+            } else if matches!(expr, Expr::Name(_) | Expr::Attribute(_))
+                && let Some(name) = last_name(expr)
+                && (name.starts_with('_') || aliases.contains(name))
+            {
+                let items = resolver.items(expr);
+                if items.is_empty() {
+                    self.outside_use(name);
+                }
+                for item in items {
+                    if let Some(signature) = self.signatures.get_mut(&item) {
+                        signature.private_result = None;
                     }
                 }
-                Expr::StringLiteral(s) => self.outside_use(s.value.to_str()),
-                _ => {}
             }
             false
         });
@@ -879,10 +891,14 @@ impl<'a> SourceOrderVisitor<'a> for Tests<'a> {
 /// and uses in no other way, each with where it is handed.
 type Transfers<'a> = HashMap<&'a str, (TextSize, Slot)>;
 
-fn handed_on(function: &StmtFunctionDef) -> (Transfers<'_>, HashMap<&str, bool>) {
+fn handed_on<'a>(
+    function: &'a StmtFunctionDef,
+    resolver: Option<&Resolver<'_, '_>>,
+) -> (Transfers<'a>, HashMap<&'a str, bool>) {
     let names = function.parameters.iter_non_variadic_params();
     let mut uses = Uses {
-        parameters: names.map(|parameter| parameter.parameter.name.as_str()).collect(),
+        resolver,
+        parameters: names.map(|p| (p.parameter.name.as_str(), p.parameter.name.start())).collect(),
         handed: HashMap::new(),
         used: HashMap::new(),
         nested: 0,
@@ -898,8 +914,9 @@ fn handed_on(function: &StmtFunctionDef) -> (Transfers<'_>, HashMap<&str, bool>)
 
 /// How a function's body uses its parameters: those it hands to a call as
 /// they are, with the calls, and those it uses in another way.
-struct Uses<'a> {
-    parameters: HashSet<&'a str>,
+struct Uses<'a, 'r, 'db> {
+    resolver: Option<&'r Resolver<'r, 'db>>,
+    parameters: HashMap<&'a str, TextSize>,
     handed: HashMap<&'a str, Vec<(TextSize, Slot)>>,
     /// True when the current function reads the parameter outside a direct argument.
     used: HashMap<&'a str, bool>,
@@ -908,11 +925,11 @@ struct Uses<'a> {
     nested: usize,
 }
 
-impl<'a> Uses<'a> {
+impl<'a> Uses<'a, '_, '_> {
     /// The parameter that `expr` is, as it is.
     fn parameter(&self, expr: &'a Expr) -> Option<&'a str> {
         let name = expr.as_name_expr()?.id.as_str();
-        self.parameters.contains(name).then_some(name)
+        self.parameters.contains_key(name).then_some(name)
     }
 
     fn hand(&mut self, call: &ExprCall, name: &'a str, slot: Slot) {
@@ -920,7 +937,7 @@ impl<'a> Uses<'a> {
     }
 }
 
-impl<'a> SourceOrderVisitor<'a> for Uses<'a> {
+impl<'a> SourceOrderVisitor<'a> for Uses<'a, '_, '_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         let nested = matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_));
         self.nested += usize::from(nested);
@@ -930,9 +947,14 @@ impl<'a> SourceOrderVisitor<'a> for Uses<'a> {
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         match expr {
-            Expr::Name(name) if self.parameters.contains(name.id.as_str()) => {
-                *self.used.entry(name.id.as_str()).or_default() |=
-                    name.ctx == ExprContext::Load && self.nested == 0;
+            Expr::Name(name) if self.parameters.contains_key(name.id.as_str()) => {
+                let id = name.id.as_str();
+                let used = self.used.entry(id).or_default();
+                if !*used && name.ctx == ExprContext::Load && self.nested == 0 {
+                    *used = self
+                        .resolver
+                        .is_some_and(|resolver| resolver.bound_at(name, self.parameters[id]));
+                }
             }
             Expr::Call(call) if self.nested == 0 => {
                 self.visit_expr(&call.func);

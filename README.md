@@ -176,6 +176,9 @@ Coding agents, in `AGENTS.md`:
 | `repeated-property` | Three typed properties read and write their own keys in one mapping. | off |
 | `repeated-handler-chain` | Functions call the same handlers in order until one returns a result. | off |
 
+The `repeated-operation` key includes the calls with parameter names replaced by positions.
+If you enabled this check before 0.6.2, review the new keys and update its baseline and allow entries.
+
 The checks marked `off` are experimental. Enable each under `[tool.deslopy.lints]` with `"warn"` or `"error"`.
 
 [docs/lints.md](https://github.com/PSilvestre/deslopy/blob/main/docs/lints.md) says what each lint finds and what it misses. The pictures below

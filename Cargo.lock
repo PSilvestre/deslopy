@@ -274,6 +274,7 @@ dependencies = [
  "pulldown-cmark",
  "ruff_db",
  "ruff_python_ast",
+ "ruff_python_codegen",
  "ruff_source_file",
  "ruff_text_size",
  "salsa",

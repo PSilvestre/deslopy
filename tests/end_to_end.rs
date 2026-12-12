@@ -1294,7 +1294,10 @@ fn in_each_lint_the_code_that_changes_most_comes_first_and_the_history_follows_r
 }
 
 const EXPERIMENTS: [(&str, &str); 3] = [
-    ("repeated-operation", "shop.catalog.Catalog.stock then shop.catalog.Catalog.set_stock"),
+    (
+        "repeated-operation",
+        "shop.catalog.Catalog.stock then shop.catalog.Catalog.set_stock: p0.set_stock(p1, p0.stock(p1) - 1)",
+    ),
     ("data-clump", "shop.cart.pack(width, height, depth)"),
     ("unused-return-value", "shop.box._record(return)"),
 ];
@@ -1349,7 +1352,52 @@ fn experimental_checks_skip_different_operations_changed_values_and_external_cal
 fn repeated_operations_can_span_adjacent_statements() {
     let adjacent = project("experiments", Some("adjacent"), "experimental-adjacent");
     let findings = experimental_findings(&adjacent);
-    assert!(findings.iter().any(|d| d["key"] == EXPERIMENTS[0].1));
+    assert!(findings.iter().any(|d| d["key"] == "shop.catalog.Catalog.stock then shop.catalog.Catalog.set_stock: p0.stock(p1); p0.set_stock(p1, 0)"));
+}
+
+#[test]
+fn repeated_operations_have_separate_keys_and_follow_the_client_scope() {
+    let root = project("experiments", None, "operations");
+    choose_rules(&root, &["repeated-operation"]);
+    assert_eq!(run(&root, &["--update-baseline", "debt"]).code, Some(0));
+    for module in ["cart", "shipping"] {
+        let file = root.join(format!("shop/{module}.py"));
+        let source = std::fs::read_to_string(&file).unwrap();
+        let increment = "\ndef add(catalog: Catalog, name: str):\n    catalog.set_stock(name, catalog.stock(name) + 1)\n";
+        std::fs::write(file, source + increment).unwrap();
+    }
+    assert_eq!(experimental_findings(&root).len(), 2);
+    let output = run(&root, &["--json", "--baseline", "debt", "shop.shipping"]);
+    let report: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+    let findings = report["diagnostics"].as_array().unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["file"], "shop/shipping.py");
+    assert!(findings[0]["key"].as_str().unwrap().contains("+ 1"));
+}
+
+#[test]
+fn a_rebound_name_does_not_consume_a_parameter() {
+    let root = project("experiments", None, "rebound");
+    choose_rules(&root, &["data-clump"]);
+    for body in
+        ["a = b = c = 1\n    return a + b + c", "return [a + b + c for a, b, c in [(1,2,3)]]"]
+    {
+        std::fs::write(root.join("shop/box.py"), format!("def volume(a, b, c):\n    {body}\n"))
+            .unwrap();
+        assert_eq!(experimental_findings(&root), [] as [serde_json::Value; 0]);
+    }
+}
+
+#[test]
+fn tests_distinguish_private_functions_with_the_same_name() {
+    let root = project("experiments", None, "test-binding");
+    choose_rules(&root, &["unused-return-value"]);
+    std::fs::write(root.join("other.py"), "def _record(): return 3\n").unwrap();
+    std::fs::write(root.join("test_read.py"), "from other import _record\nassert _record() == 3\n")
+        .unwrap();
+    assert_eq!(experimental_findings(&root).len(), 1);
+    std::fs::write(root.join("README.md"), [0xff]).unwrap();
+    assert_eq!(experimental_findings(&root), [] as [serde_json::Value; 0]);
 }
 
 const PATTERNS: [&str; 3] = ["repeated-traversal", "repeated-adapter", "constructor-family"];
@@ -1481,6 +1529,7 @@ fn python_patterns_require_matching_behavior() {
             "    stamp: str = \"\"\n\n    def __post_init__(self):\n        print(self)",
         ),
         ("dataclass-copy", "version=version, stamp=str(draft)", "stamp=str(draft)"),
+        ("dataclass-copy", "stamp=str(draft)", "stamp=str([draft for draft in range(10)])"),
         ("dataclass-copy", "draft = Draft(name, version", "draft = Draft(name.upper(), version"),
         ("repeated-state-scope", "self.mode = saved", "self.mode = mode"),
         ("repeated-state-scope", "self.mode = mode", "self.mode = str(mode)"),

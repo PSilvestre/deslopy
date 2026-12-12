@@ -121,7 +121,7 @@ pub(crate) fn build(
         let body = &parsed.syntax().body;
         let semantic = db.semantic(file);
         let resolver = Resolver::new(&semantic, &sites, &values, &outside);
-        found.seen.test_uses(body, &resolver, &model);
+        found.seen.test_uses(body, &resolver);
         model.findings.extend(clocks::find(&semantic, &project, body, &origin));
     }
     model.findings.extend(found.seen.settle(&model, &found.classes, &subclasses));

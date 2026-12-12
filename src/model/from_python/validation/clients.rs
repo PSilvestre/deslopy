@@ -2,13 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ruff_python_ast::comparable::ComparableExpr;
 use ruff_python_ast::helpers::any_over_expr;
 use ruff_python_ast::statement_visitor::{self, StatementVisitor};
 use ruff_python_ast::visitor::transformer::{self, Transformer};
 use ruff_python_ast::{Expr, Stmt, StmtFunctionDef};
+use ruff_python_codegen::{Generator, Indentation};
+use ruff_source_file::LineEnding;
 
-use super::super::definitions::shape;
 use super::Resolver;
 use crate::model::{FileId, Finding, ItemId, Model, Smell};
 
@@ -20,7 +20,7 @@ struct Site {
 
 #[derive(Default)]
 pub(super) struct Clients {
-    pairs: BTreeMap<(ItemId, ItemId), BTreeMap<u64, Vec<Site>>>,
+    pairs: BTreeMap<(ItemId, ItemId, String), Vec<Site>>,
 }
 
 impl Clients {
@@ -44,24 +44,25 @@ impl Clients {
         let owner = |method: ItemId| model.items[method.index()].parent;
         let module = |item: ItemId| model.items[item.index()].owner;
         let mut findings = Vec::new();
-        for ((first, second), groups) in self.pairs {
+        for ((first, second, operation), mut sites) in self.pairs {
             let Some(class) = owner(first) else { continue };
             if owner(second) != Some(class) {
                 continue;
             }
-            let clients = groups.into_values().filter_map(|mut sites| {
-                sites.retain(|s| module(s.caller) != module(class));
-                let modules: BTreeSet<_> = sites.iter().map(|s| module(s.caller)).collect();
-                (modules.len() >= 2).then_some((modules.len(), sites))
-            });
-            let Some((count, sites)) = clients.max_by_key(|(count, _)| *count) else { continue };
+            sites.retain(|s| module(s.caller) != module(class));
+            let modules: BTreeSet<_> = sites.iter().map(|s| module(s.caller)).collect();
+            let count = modules.len();
+            if count < 2 {
+                continue;
+            }
+            sites.sort_by_key(|s| !model.in_scope(module(s.caller)));
             let (first, second) = (model.qualified(first), model.qualified(second));
             let (site, rest) = sites.split_first().expect("two client modules");
             findings.push(Finding {
                 smell: Smell::RepeatedOperation,
-                key: format!("{first} then {second}"),
+                key: format!("{first} then {second}: {operation}"),
                 message: format!("{count} client modules repeat the same calls to `{first}` and `{second}` on one receiver"),
-                module: module(class), at: site.at, quote: site.quote.clone(),
+                module: if model.in_scope(module(class)) {module(class)} else {module(site.caller)}, at: site.at, quote: site.quote.clone(),
                 also: rest.iter().map(|s| s.at).collect(), notes: Vec::new(), kinds: Vec::new(),
             });
         }
@@ -77,7 +78,7 @@ impl Transformer for Parameters<'_> {
         if let Expr::Name(name) = expr
             && let Some(at) = self.0.iter().position(|&p| p == name.id.as_str())
         {
-            name.id = format!("#{at}").into();
+            name.id = format!("p{at}").into();
         } else {
             transformer::walk_expr(self, expr);
         }
@@ -95,7 +96,7 @@ struct Read<'a, 'w, 'db> {
 struct Calls {
     receiver: String,
     methods: Vec<ItemId>,
-    shape: u64,
+    shape: String,
 }
 
 impl Read<'_, '_, '_> {
@@ -140,24 +141,21 @@ impl Read<'_, '_, '_> {
         Some(Calls {
             receiver: receiver?,
             methods,
-            shape: shape(ComparableExpr::from(&normalized)),
+            shape: Generator::new(&Indentation::default(), LineEnding::default())
+                .expr(&normalized)
+                .escape_debug()
+                .to_string(),
         })
     }
 
-    fn record(&mut self, first: ItemId, second: ItemId, shape: u64, stmt: &Stmt) {
+    fn record(&mut self, first: ItemId, second: ItemId, shape: String, stmt: &Stmt) {
         if first != second {
             let site = Site {
                 caller: self.caller,
                 at: (self.file, self.resolver.line(stmt)),
                 quote: self.resolver.quote(stmt),
             };
-            self.clients
-                .pairs
-                .entry((first, second))
-                .or_default()
-                .entry(shape)
-                .or_default()
-                .push(site);
+            self.clients.pairs.entry((first, second, shape)).or_default().push(site);
         }
     }
 }
@@ -169,7 +167,7 @@ impl<'a> StatementVisitor<'a> for Read<'_, '_, '_> {
             let calls = self.calls(stmt);
             if let Some(call) = &calls {
                 match call.methods[..] {
-                    [outer, inner] => self.record(inner, outer, call.shape, stmt),
+                    [outer, inner] => self.record(inner, outer, call.shape.clone(), stmt),
                     [second] => {
                         if let Some((first_stmt, Calls { methods, receiver, shape: first_shape })) =
                             &previous
@@ -179,7 +177,7 @@ impl<'a> StatementVisitor<'a> for Read<'_, '_, '_> {
                             self.record(
                                 first,
                                 second,
-                                shape((first_shape, call.shape)),
+                                format!("{first_shape}; {}", call.shape),
                                 first_stmt,
                             );
                         }

@@ -119,8 +119,10 @@ fn changed<'a>(
     }) {
         return None;
     }
-    any_over_expr(next[field], |expr| expr.as_name_expr().is_some_and(|n| n.id == saved))
-        .then_some((class.name.as_str(), field))
+    any_over_expr(next[field], |expr| {
+        expr.as_name_expr().is_some_and(|n| n.id == saved && resolver.bound_at(n, target.start()))
+    })
+    .then_some((class.name.as_str(), field))
 }
 
 fn arguments<'a, 'f>(

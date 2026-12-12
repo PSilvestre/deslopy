@@ -154,6 +154,14 @@ impl<'a, 'db> Resolver<'a, 'db> {
         )
     }
 
+    /// The name refers only to the definition at `start` in this file.
+    pub(super) fn bound_at(&self, name: &ruff_python_ast::ExprName, start: TextSize) -> bool {
+        let bindings = self.bindings(name);
+        let [binding] = bindings.as_slice() else { return false };
+        let at = binding.focus_range(self.model.db());
+        at.file() == self.model.file() && at.start() == start
+    }
+
     /// Every binding for the name comes from this function in this file.
     pub(super) fn local(
         &self,
