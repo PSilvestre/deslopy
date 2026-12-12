@@ -145,6 +145,15 @@ impl<'a, 'db> Resolver<'a, 'db> {
         self.found(definitions)
     }
 
+    fn bindings(&self, name: &ruff_python_ast::ExprName) -> Vec<ResolvedDefinition<'db>> {
+        definitions_for_name(
+            self.model,
+            name.id.as_str(),
+            name.into(),
+            ImportAliasResolution::PreserveAliases,
+        )
+    }
+
     /// Every binding for the name comes from this function in this file.
     pub(super) fn local(
         &self,
@@ -340,7 +349,32 @@ impl<'a, 'db> Resolver<'a, 'db> {
     /// Whether the annotation permits both `None` and another value.
     pub(super) fn optional_annotation(&self, annotation: &Expr) -> bool {
         let db = self.model.db();
-        matches!(self.type_of(annotation), Some(Type::Union(union)) if union.elements(db).iter().any(|ty| ty.is_none(db)))
+        let Some(mut ty) = self.type_of(annotation) else { return false };
+        let mut seen = Vec::new();
+        while let Type::TypeAlias(alias) = ty {
+            if seen.contains(&ty) {
+                return false;
+            }
+            seen.push(ty);
+            ty = alias.value_type(db);
+        }
+        let Type::Union(union) = ty else { return false };
+        // An import with a None fallback makes the name optional, not the argument.
+        let ambiguous =
+            |expr: &Expr| expr.as_name_expr().is_some_and(|name| self.bindings(name).len() != 1);
+        if ambiguous(annotation) {
+            return false;
+        }
+        if let Expr::StringLiteral(string) = annotation
+            && let Some((expr, model)) = self.annotation(string)
+            && let Expr::Name(name) = expr
+            && self.within(&model).bindings(&name).len() != 1
+        {
+            return false;
+        }
+        let parts = union.elements(db);
+        parts.iter().any(|ty| ty.is_none(db))
+            && !parts.iter().any(|ty| matches!(ty, Type::Dynamic(_) | Type::ClassLiteral(_)))
     }
 
     /// Whether ty knows the one value of `expr`: a literal or an enum member, as a constant holds.

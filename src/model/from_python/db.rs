@@ -118,10 +118,13 @@ impl Db {
         let mut paths = SearchPathSettings::new(roots);
         let mut python_version = PythonVersionWithSource::default();
         if let Some(environment) = &environment {
-            paths.site_packages_paths =
-                (environment.site_packages_paths(&self.system)).map_err(ty_error)?.into_vec();
-            python_version =
-                environment.python_version_from_metadata().cloned().unwrap_or_default();
+            let packages = environment.site_packages_paths(&self.system).map_err(ty_error)?;
+            python_version = environment
+                .python_version_from_metadata()
+                .cloned()
+                .or_else(|| packages.python_version_from_layout())
+                .unwrap_or_default();
+            paths.site_packages_paths = packages.into_vec();
         }
         let search_paths = paths
             .to_search_paths(&self.system, &self.vendored, &FallibleStrategy)
@@ -140,6 +143,10 @@ impl Db {
     /// The environment that imports resolve from, if there is one.
     pub(super) fn environment(&self) -> Option<&PythonEnvironment> {
         self.settings.last_usable_python_environment()
+    }
+
+    pub(super) fn python_version(&self) -> &PythonVersionWithSource {
+        &self.settings.python_version
     }
 
     pub(super) fn file(&self, path: &SystemPath) -> Result<File, Error> {

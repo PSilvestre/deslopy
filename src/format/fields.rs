@@ -9,6 +9,33 @@ use crate::limits::Limit;
 use crate::lint::{Diagnostic, Lint, Location, Picture};
 use crate::words::counted;
 
+/// Single-field reports show the calls in source order, after any history note.
+pub(super) fn notes(diag: &Diagnostic, full: bool) -> std::borrow::Cow<'_, [String]> {
+    let Picture::Spread { clients, .. } = &diag.picture else { return (&diag.notes[..]).into() };
+    let mut places: Vec<_> = clients
+        .iter()
+        .flat_map(|((outside, _), sites)| {
+            sites.iter().map(move |(at, caller)| (outside, at, caller))
+        })
+        .collect();
+    places.sort_unstable();
+    let limit = if full { places.len() } else { Limit::HeldInMind.get() };
+    let mut notes = diag.notes.clone();
+    notes.extend(
+        places
+            .iter()
+            .take(limit)
+            .map(|(_, at, caller)| format!("{}: {caller}", crate::lint::clickable(at))),
+    );
+    if places.len() > limit {
+        notes.push(format!("and {}", counted(places.len() - limit, "more place")));
+    }
+    if diag.lint == Lint::Navigation {
+        notes.push("take the part as the parameter".to_owned());
+    }
+    notes.into()
+}
+
 pub(super) fn reports(diagnostics: &[Diagnostic]) -> Vec<Vec<&Diagnostic>> {
     let mut reports = Vec::new();
     let mut owners = BTreeMap::new();

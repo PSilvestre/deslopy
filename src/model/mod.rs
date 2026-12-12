@@ -32,9 +32,7 @@ pub(crate) fn build(
     scope: Option<&str>,
     experiments: Experiments,
 ) -> Result<Model, Error> {
-    let mut model = from_python::build(root, project, python, scope, experiments)?;
-    model.readme = readme(root, &mut model.complete);
-    Ok(model)
+    from_python::build(root, project, python, scope, experiments)
 }
 
 /// The README that GitHub shows: the first of `.github/`, the root and `docs/` that has one.

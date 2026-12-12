@@ -53,9 +53,10 @@ pub(crate) fn build(
     let (paths, complete) = db.python_files(&root);
     let layout = Layout::new(&root, &paths);
     let site_packages = db.resolve_from(layout.roots, named)?;
-    let required = environment::Required::new(project, &site_packages);
+    let required = environment::Required::new(project, &site_packages, db.python_version())?;
     let environment = environment::available(&required, db.environment());
     let mut model = Model { complete: complete && environment, ..Model::default() };
+    model.readme = super::readme(root.as_std_path(), &mut model.complete);
     // The non-test files and the test files, each with its id and module.
     let (mut project, mut sources, mut tests) = (HashSet::new(), Vec::new(), Vec::new());
     for (path, (relative, module)) in paths.iter().zip(layout.files) {
@@ -96,8 +97,7 @@ pub(crate) fn build(
     }
     model.bases = inherit::merge(&mut model.items, &mut sites, &mut functions, inherited);
     let field_checks = validation::field_checks(&experiments);
-    let mut found =
-        references::Found { seen: validation::Seen::new(experiments), ..Default::default() };
+    let mut found = references::Found::new(experiments);
     for &(file, id, node) in &sources {
         let semantic = db.semantic(file);
         let resolver = Resolver::new(&semantic, &sites, &values, &outside);
@@ -111,6 +111,7 @@ pub(crate) fn build(
         }));
         references::read(&mut found, module, &resolver, body);
     }
+    found.mark_setup(&mut model.items);
     model.references = found.references;
     model.wrappers = wrappers::settle(found.candidates, &functions);
     let subclasses = inherit::below(&model.bases);

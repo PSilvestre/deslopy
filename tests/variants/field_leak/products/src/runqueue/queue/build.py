@@ -11,6 +11,9 @@ class Graph:
 
 class Context:
     def __init__(self):
+        self._build()
+
+    def _build(self):
         self.graph = Graph()
         self._count = 0
 
@@ -34,3 +37,26 @@ class Event:
 
     def expired(self, now: int):
         return self.stop + self.offset < now
+
+
+class Job:
+    def __init__(self):
+        self.result = 0
+        self._done = False
+
+    def snapshot(self):
+        if not self._done:
+            raise RuntimeError("pending")
+        return {"result": self.result}
+
+
+class Resettable:
+    def __init__(self):
+        self._build()
+
+    def _build(self):
+        self.graph = Graph()
+        self._count = 0
+
+    def reset(self):
+        self._build()

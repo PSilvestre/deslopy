@@ -234,7 +234,13 @@ fn a_class_guards_what_its_methods_keep_in_step_with_what_it_keeps() {
 fn a_builder_exposes_its_product_and_a_record_exposes_the_fields_it_only_copies() {
     assert_eq!(
         variant_keys("field_leak", Some("products")),
-        ["field-leak runqueue.queue.build.Event.stop", HEAD, ITEMS]
+        [
+            "field-leak runqueue.queue.build.Event.stop",
+            "field-leak runqueue.queue.build.Job.result",
+            "field-leak runqueue.queue.build.Resettable.graph",
+            HEAD,
+            ITEMS,
+        ]
     );
 }
 
@@ -657,11 +663,14 @@ fn a_parameter_that_lets_in_none_that_no_call_passes_is_over_validation() {
             "over-validation jobs.checks.scale: isinstance(size, int)",
             "over-validation jobs.cleanup.use: size is not None",
             "over-validation jobs.results.first(return)",
+            "over-validation jobs.results.tag(return)",
+            "over-validation jobs.results.tag(value)",
+            "over-validation jobs.shapes.resize(size)",
             "over-validation jobs.store.Pool.__init__(name)",
             "over-validation jobs.store.load(limit)"
         ]
     );
-    let result = run(&project("smells", Some("over_validation"), "over-validation"), &[]);
+    let result = run(&project("smells", Some("over_validation"), "over-validation"), &["--full"]);
     assert!(result.stdout.contains("its calls are at src/jobs/runner.py:9:1"));
     assert!(result.stdout.contains(
         "`jobs.results.first` lets its result be None, but its 1 return never gives None"
@@ -739,6 +748,10 @@ fn a_guard_of_an_import_that_the_project_requires_is_over_validation() {
     // Of its environment, a distribution whose module has another name.
     let project = project("smells", Some("import_guard"), "import-guard");
     let site_packages = project.join(".venv/lib/python3.12/site-packages");
+    let uvloop = site_packages.join("uvloop-1.0.dist-info");
+    std::fs::create_dir_all(&uvloop).unwrap();
+    std::fs::write(uvloop.join("METADATA"), "Name: uvloop\n").unwrap();
+    std::fs::write(uvloop.join("RECORD"), "uvloop/__init__.py,,\n").unwrap();
     let attrs = site_packages.join("attrs-1.0.dist-info");
     std::fs::create_dir_all(&attrs).unwrap();
     std::fs::write(attrs.join("METADATA"), "Name: attrs\n").unwrap();
@@ -1195,6 +1208,48 @@ fn an_incomplete_scan_keeps_the_baseline() {
 }
 
 #[test]
+fn incomplete_scans_fail_in_all_formats() {
+    let root = project("clean", None, "incomplete-formats");
+    std::fs::write(root.join("broken.py"), "def broken(:\n").unwrap();
+    let partial = run(&root, &["--json"]);
+    let report: serde_json::Value = serde_json::from_str(&partial.stdout).unwrap();
+    assert_ne!(partial.code, Some(0));
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["complete"], false);
+    let text = run(&root, &[]);
+    assert!(text.stdout.contains("incomplete scan"));
+    assert!(!text.stdout.contains("deslopy: ok"));
+    let sarif = run(&root, &["--sarif"]);
+    let log: serde_json::Value = serde_json::from_str(&sarif.stdout).unwrap();
+    assert_eq!(log["runs"][0]["invocations"][0]["executionSuccessful"], false);
+}
+
+#[test]
+fn only_active_requirements_block_a_baseline_update() {
+    let root = project("clean", None, "conditional-requirement");
+    let config = root.join("pyproject.toml");
+    let baseline = root.join("debt");
+    let update = || run(&root, &["--update-baseline", "debt"]);
+    for (marker, active) in [
+        (">= '3.8'", true),
+        ("< '3.0'", false),
+        (">= '3.8' and sys_platform == 'unknown'", false),
+        ("< '3.0' or sys_platform != 'unknown'", true),
+    ] {
+        std::fs::write(
+            &config,
+            format!(
+                "[project]\ndependencies = [\"missing-dependency-xyz; python_version {marker}\"]\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(&baseline, "known debt").unwrap();
+        assert_eq!(update().code, Some(if active { 2 } else { 0 }));
+        assert_eq!(std::fs::read_to_string(&baseline).unwrap() == "known debt", active);
+    }
+}
+
+#[test]
 fn in_each_lint_the_code_that_changes_most_comes_first_and_the_history_follows_renames() {
     let project = project("field_leak", None, "churn");
     let pool = "class Pool:\n    def __init__(self) -> None:\n        self.free: list[int] = []\n        \
@@ -1498,6 +1553,10 @@ fn full_field_groups_include_each_access_site() {
     assert!(!full.stdout.contains("more place"));
     assert!(full.stdout.contains("writer.py:18:1 `writer.output`"));
     assert_eq!(full.stdout.matches("--> writer.py:18:1").count(), 2);
+    std::fs::write(before.join("debt"), "field-leak block.Block.outputs\n").unwrap();
+    let single = run(&before, &["--full", "--baseline", "debt"]);
+    assert!(!single.stdout.contains("more place"));
+    assert!(single.stdout.contains("writer.py:18:1"));
 }
 
 #[test]

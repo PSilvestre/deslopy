@@ -3,6 +3,8 @@
 //! statements and string annotations included. A reference is held by the
 //! innermost item whose definition holds it.
 
+use std::collections::HashMap;
+
 use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor, TraversalSignal};
 use ruff_python_ast::{AnyNodeRef, Expr, ExprCall, ExprContext, ExprRef, Stmt, UnaryOp};
 use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -25,12 +27,28 @@ const COPIES: [&str; 8] =
 #[derive(Default)]
 pub(super) struct Found<'db> {
     pub(super) references: Vec<Reference>,
+    /// Private methods that only constructors call on their own instance.
+    setup: HashMap<ItemId, bool>,
     pub(super) candidates: Vec<(ItemId, Candidate)>,
     pub(super) seen: Seen,
     pub(super) classes: Vec<Class>,
     pub(super) instances: Instances<'db>,
     pub(super) switches: Switches,
     pub(super) overrides: Overrides,
+}
+
+impl Found<'_> {
+    pub(super) fn new(experiments: crate::model::Experiments) -> Self {
+        Self { seen: Seen::new(experiments), ..Self::default() }
+    }
+
+    pub(super) fn mark_setup(&self, items: &mut [Item]) {
+        for (&method, &only_setup) in &self.setup {
+            if only_setup {
+                items[method.index()].takes_self = false;
+            }
+        }
+    }
 }
 
 /// A module being read, and the items of the project.
@@ -226,7 +244,26 @@ impl<'a> Walk<'a, '_, '_> {
                 item,
                 read: self.read(expr, item),
             };
-            let kind = self.module.items[item.index()].kind;
+            let target = &self.module.items[item.index()];
+            let kind = target.kind;
+            if target.takes_self
+                && !target.protocol
+                && super::inherit::bare(&target.name).starts_with('_')
+            {
+                let setup = self.holder.is_some_and(|id| {
+                    let caller = &self.module.items[id.index()];
+                    caller.parent == target.parent
+                        && super::definitions::CONSTRUCTORS
+                            .contains(&super::inherit::bare(&caller.name))
+                        && called(expr, &self.parents).is_some()
+                        && self.receiver.is_some_and(|(own, _)| {
+                            expr.as_attribute_expr()
+                                .and_then(|a| a.value.as_name_expr())
+                                .is_some_and(|name| name.id == own)
+                        })
+                });
+                *self.found.setup.entry(item).or_insert(true) &= setup;
+            }
             if kind == ItemKind::Type {
                 self.instance(item, expr);
             }
@@ -295,6 +332,15 @@ impl<'a> Walk<'a, '_, '_> {
         if item.parent != Some(class)
             || attribute.value.as_name_expr().is_none_or(|name| name.id != receiver)
         {
+            return false;
+        }
+        let Some(function) = self.parents.iter().rev().find_map(|node| node.as_stmt_function_def())
+        else {
+            return false;
+        };
+        let body = ruff_python_ast::helpers::body_without_leading_docstring(&function.body);
+        let [setup @ .., Stmt::Return(_)] = body else { return false };
+        if !setup.iter().all(|stmt| matches!(stmt, Stmt::Assign(a) if matches!(a.targets.as_slice(), [Expr::Name(_)]) && a.value.is_attribute_expr())) {
             return false;
         }
         match self.parents.as_slice() {

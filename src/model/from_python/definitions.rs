@@ -24,7 +24,7 @@ const VALUE_BASES: [&str; 7] =
     ["Enum", "Flag", "IntEnum", "IntFlag", "NamedTuple", "ReprEnum", "StrEnum"];
 
 /// Methods that set an instance up rather than work on it.
-const CONSTRUCTORS: [&str; 3] = ["__init__", "__new__", "__post_init__"];
+pub(super) const CONSTRUCTORS: [&str; 3] = ["__init__", "__new__", "__post_init__"];
 
 /// How a function is defined: how many times, and with how many parameters
 /// the last time.

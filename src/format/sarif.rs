@@ -30,7 +30,7 @@ pub(crate) fn render(diagnostics: &[Diagnostic], levels: &Levels, passed: &Passe
             "locations": [{"physicalLocation": {"artifactLocation": {"uri": artifact_uri(&debt.path)}}}]
         })));
     }
-    let out = json!({
+    let mut out = json!({
         "$schema": SCHEMA,
         "version": VERSION,
         "runs": [
@@ -48,6 +48,15 @@ pub(crate) fn render(diagnostics: &[Diagnostic], levels: &Levels, passed: &Passe
         ]
     });
 
+    if !passed.complete {
+        out["runs"][0]["invocations"] = json!([{
+            "executionSuccessful": false,
+            "toolExecutionNotifications": [{
+                "level": "error",
+                "message": {"text": "Incomplete scan. Check source files and dependencies."}
+            }]
+        }]);
+    }
     serde_json::to_string_pretty(&out).expect("diagnostics serialize to SARIF") + "\n"
 }
 
@@ -116,7 +125,7 @@ fn short_description(lint: Lint) -> &'static str {
 
 fn result_json(diagnostic: &Diagnostic, levels: &Levels) -> Value {
     let mut message = diagnostic.message.clone();
-    for note in &diagnostic.notes {
+    for note in super::fields::notes(diagnostic, false).iter() {
         message.push('\n');
         message.push_str(note);
     }

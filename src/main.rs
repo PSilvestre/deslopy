@@ -242,7 +242,7 @@ fn run(options: Options) -> Result<bool, Error> {
     let whole = scope.is_none() && model.complete;
     let allowed = allow.map(|allow| allow.sift(&mut reported, whole));
     let debt = baseline.map(|baseline| baseline.sift(&mut reported, whole));
-    let passed = format::Passed { allowed, debt };
+    let passed = format::Passed { allowed, debt, complete: model.complete };
     let out = match options.format {
         OutputFormat::Text => format::render(&reported, options.full, &levels, &passed),
         OutputFormat::Json => format::render_json(&reported, &levels, &passed),

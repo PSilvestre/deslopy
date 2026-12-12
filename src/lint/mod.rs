@@ -385,7 +385,7 @@ fn shortest_circle<T>(ties: &[((String, String), T)]) -> Vec<usize> {
 }
 
 /// `file:line:1`, the shape rustc writes, so terminals and editors link it.
-fn clickable(location: &Location) -> String {
+pub(crate) fn clickable(location: &Location) -> String {
     format!("{}:{}:1", location.file, location.line)
 }
 

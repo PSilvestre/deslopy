@@ -19,6 +19,7 @@ use crate::words::{agreeing, counted};
 
 /// What the allow file and the baseline passed.
 pub(crate) struct Passed {
+    pub(crate) complete: bool,
     pub(crate) allowed: Option<Sifted>,
     pub(crate) debt: Option<Sifted>,
 }
@@ -32,7 +33,9 @@ impl Passed {
 
 /// Whether the check passes: no error, and no baseline entry whose finding is gone.
 pub(crate) fn passes(diagnostics: &[Diagnostic], levels: &Levels, passed: &Passed) -> bool {
-    passed.paid().is_empty() && diagnostics.iter().all(|d| levels.of(d.lint) != Level::Error)
+    passed.complete
+        && passed.paid().is_empty()
+        && diagnostics.iter().all(|d| levels.of(d.lint) != Level::Error)
 }
 
 /// Ranked text reports, followed by a count of all findings.
@@ -48,7 +51,7 @@ pub(crate) fn render(
     let shown = if full { reports.len() } else { Limit::Shown.get() };
     for report in reports.iter().take(shown) {
         match report.as_slice() {
-            [diag] => write_diagnostic(&mut out, diag, levels, &paint),
+            [diag] => write_diagnostic(&mut out, diag, levels, &paint, full),
             group => fields::write_group(&mut out, group, levels, &paint, full),
         }
         out.push('\n');
@@ -75,7 +78,10 @@ pub(crate) fn render(
         .filter_map(|(list, what)| Some(format!("; {} {what}", list.as_ref()?.covered)))
         .collect();
     let errors = errors + passed.paid().len();
-    if errors == 0 {
+    if !passed.complete {
+        let _ =
+            writeln!(out, "{TOOL}: incomplete scan, {}{warnings}{lists}", counted(errors, "error"));
+    } else if errors == 0 {
         let _ = writeln!(out, "{TOOL}: {}{warnings}{lists}", paint.ok("ok"));
     } else {
         let count = paint.error(&counted(errors, "error"));
@@ -84,14 +90,20 @@ pub(crate) fn render(
     out
 }
 
-fn write_diagnostic(out: &mut String, diag: &Diagnostic, levels: &Levels, paint: &Paint) {
+fn write_diagnostic(
+    out: &mut String,
+    diag: &Diagnostic,
+    levels: &Levels,
+    paint: &Paint,
+    full: bool,
+) {
     let level = levels.of(diag.lint);
     let _ = writeln!(out, "{}", paint.heading(level, diag.lint, &diag.message));
     if let Some(loc) = &diag.location {
         // rustc shape (`file:line:column`) so IDE terminals link-navigate.
         let _ = writeln!(out, "  {} {}:{}:1", paint.gutter("-->"), loc.file, loc.line);
     }
-    for note in &diag.notes {
+    for note in fields::notes(diag, full).iter() {
         let _ = writeln!(out, "  {} {} {note}", paint.gutter("="), paint.bold("note:"));
     }
     for line in picture::draw(&diag.picture, paint) {
@@ -148,6 +160,7 @@ pub(crate) fn render_json(diagnostics: &[Diagnostic], levels: &Levels, passed: &
     };
     let out = json!({
         "ok": ok,
+        "complete": passed.complete,
         "count": diagnostics.len(),
         "allow": list(&passed.allowed),
         "baseline": list(&passed.debt),
@@ -162,7 +175,7 @@ fn diagnostic_json(diagnostic: &Diagnostic, levels: &Levels) -> Value {
         "level": levels.of(diagnostic.lint).name(),
         "key": diagnostic.key,
         "message": diagnostic.message,
-        "notes": diagnostic.notes,
+        "notes": fields::notes(diagnostic, false).as_ref(),
     });
     if let Some(location) = &diagnostic.location {
         out["file"] = json!(location.file);

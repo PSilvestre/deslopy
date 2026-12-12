@@ -29,9 +29,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{Diagnostic, Lint, Location, Picture, clickable, counted, files_where, listed};
+use super::{Diagnostic, Lint, Location, Picture, counted, files_where, listed};
 use crate::graph::{Graph, ThingId, Use};
-use crate::limits::Limit;
 use crate::model::{ItemId, ItemKind, Model, NodeId, Read};
 
 pub(super) fn check(model: &Model, graph: &Graph) -> Vec<Diagnostic> {
@@ -242,14 +241,6 @@ fn diagnostic(
     let owner = &graph.things[thing.index()];
     let type_name = &model.items[owner.item.index()].name;
     let field_name = &model.items[field.index()].name;
-    let mut notes: Vec<String> = sites
-        .iter()
-        .take(Limit::HeldInMind.get())
-        .map(|((_, at), (_, user))| format!("{}: {user}", clickable(at)))
-        .collect();
-    if sites.len() > Limit::HeldInMind.get() {
-        notes.push(format!("and {}", counted(sites.len() - Limit::HeldInMind.get(), "more place")));
-    }
     let size = sites.len();
     let location = sites.keys().next().map(|(_, at)| at.clone());
     let mut clients = BTreeMap::<_, Vec<_>>::new();
@@ -258,7 +249,6 @@ fn diagnostic(
     }
     let spread = format!("{} in {}", counted(size, "place"), counted(clients.len(), "module"));
     let message = if lint == Lint::Navigation {
-        notes.push("take the part as the parameter".to_owned());
         format!("code outside `{type_name}` reaches through `{field_name}`: {spread}")
     } else {
         format!("`{field_name}` is known outside `{type_name}`: {spread}")
@@ -268,7 +258,7 @@ fn diagnostic(
         key: format!("{}.{field_name}", tree.display(owner.home)),
         message,
         location,
-        notes,
+        notes: Vec::new(),
         picture: Picture::Spread {
             owner: format!("{}.{type_name}", tree.display(owner.home)),
             field: bare_name(model, field),

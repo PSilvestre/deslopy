@@ -38,3 +38,31 @@ def use(names: "tuple[str | None, ...]") -> None:
 
 
 use(elements())
+
+
+type Label = str | None
+
+
+def tag(value: Label) -> Label:
+    return str(value)
+
+
+tag("name")
+
+try:
+    from jobs.shapes import Grid as Backend
+except ImportError:
+    Backend = None
+
+
+def configure(backend: "Backend"):
+    print(backend.cells)
+
+
+def direct(backend: Backend):
+    print(backend.cells)
+
+
+if Backend is not None:
+    configure(Backend())
+    direct(Backend())
