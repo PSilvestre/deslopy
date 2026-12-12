@@ -655,15 +655,14 @@ fn a_package_or_module_given_limits_the_report_to_what_concerns_it() {
 #[test]
 fn code_kept_for_old_callers_is_a_compat_shim() {
     assert_eq!(variant_keys("smells", None), Vec::<String>::new());
+    assert_eq!(variant_keys("smells", Some("compat_shim")), ["compat-shim jobs.old.open_pool"]);
+    let root = project("smells", Some("compat_shim"), "compat-notes");
+    choose_rules(&root, &["compat-comment"]);
+    let notes = chosen_findings(&root, &["compat-comment"]);
+    let names: Vec<_> = notes.iter().map(|h| h["key"].as_str().unwrap()).collect();
     assert_eq!(
-        variant_keys("smells", Some("compat_shim")),
-        [
-            "compat-shim jobs.old.get_jobs",
-            "compat-shim jobs.old.open_jobs",
-            "compat-shim jobs.old.open_pool",
-            "compat-shim jobs.old.read_jobs",
-            "compat-shim jobs.old.read_pool"
-        ]
+        names,
+        ["jobs.old.get_jobs", "jobs.old.open_jobs", "jobs.old.read_jobs", "jobs.old.read_pool"]
     );
 }
 

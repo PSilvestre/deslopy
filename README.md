@@ -80,33 +80,6 @@ Use `unreachable-subsystem` only in applications where you know the entry points
 Check external callers before changing public APIs.
 See [`test-only-function`](docs/lints.md#test-only-function), [`test-only-method`](docs/lints.md#test-only-method) and [`unused-public-method`](docs/lints.md#unused-public-method) for examples.
 
-The experimental `fix` command tests changes in temporary copies and prints a patch.
-It leaves the checkout unchanged. By default, it tries [redundant conversions](docs/lints.md#redundant-conversion).
-
-```sh
-deslopy fix --verify "python3 -m pytest -q" --verify "ty check" > changes.patch
-git apply --check changes.patch
-```
-
-Use `--deletion-plan` to list [deletion groups](docs/lints.md#deletion-candidate) as JSON.
-Use `--delete` to test all groups or supply one key from the plan.
-Both options run the experimental check even when the project has it off.
-
-```sh
-deslopy fix --deletion-plan
-deslopy fix --delete service._unused --verify "python3 -m pytest -q" > remove.patch
-git apply --check remove.patch
-```
-
-Use trusted commands and a trusted project. The checks run with your permissions in temporary copies.
-Install the dependencies first. The command needs Python 3.10 or later on your path.
-Each `--verify` runs one command without a shell. `--python` selects the environment for import analysis.
-The copies omit symlinks, Git metadata, local virtual environments and common caches.
-If the original fails a check, the command emits no patch.
-If a batch fails, it retries each deletion group or conversion file with all changes that passed so far.
-The command sends test output and rejected keys to standard error. Only the patch goes to standard output.
-Review the diff and check test coverage. A passing test suite can miss a behavior change.
-
 ## Adoption
 
 On an existing project, record the current findings once as a baseline. Then fail only on new
@@ -201,7 +174,8 @@ Coding agents, in `AGENTS.md`:
 | `shallow-module` | A package that shows more than 5 functions and hides no more than it shows. | error |
 | `wide-directory` | A directory of more than 15 Python files and directories. | error |
 | `long-file` | A file of more than 2,000 lines. | error |
-| `compat-shim` | Code that a comment, a `DeprecationWarning` or `@deprecated` keeps for old callers. | error |
+| `compat-shim` | An explicit deprecation marker or warning. | error |
+| `compat-comment` | A compatibility note on a declaration. | off |
 | `over-validation` | A check for a `None`, an attribute or an import that the project always has, or one whose answer the types give. | error |
 | `comment-noise` | A label that no source defines, decision history, or a comment that names the line under it. | error |
 | `lone-interface` | An abstract class or a `Protocol` that one class of the project implements. | warn |
@@ -237,6 +211,7 @@ Coding agents, in `AGENTS.md`:
 | `unused-return-value` | Every known caller discards a private function's result. | off |
 | `repeated-traversal` | Methods repeat the same tree walk to update node attributes. | off |
 | `repeated-adapter` | Functions repeat a capability check, its fallback, and its error handling. | off |
+| `repeated-backend` | Functions choose the same modules for different operations. | off |
 | `constructor-family` | Separate switches use one setting to select matching product families. | off |
 | `dataclass-copy` | A second frozen dataclass constructor changes one field of a local instance. | off |
 | `repeated-state-scope` | Methods save, change, and restore the same state. | off |
@@ -287,6 +262,7 @@ These lints suggest design patterns when the code shows repeated work.
 | `wide-class` | Many attributes that `__init__` copies from its parameters | A settings object, such as a frozen dataclass |
 | `repeated-traversal` | Separate methods repeat the queue and child lookup | Iterator |
 | `repeated-adapter` | Several callers translate the same API difference | Adapter |
+| `repeated-backend` | Several operations repeat the same choice of module | Strategy, with a module for each backend |
 | `constructor-family` | Several switches pair constructors by backend | Abstract Factory, often a table of callables |
 | `dataclass-copy` | A second constructor changes one field | `dataclasses.replace` |
 | `repeated-state-scope` | Methods save and restore the same state | Context manager |

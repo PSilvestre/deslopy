@@ -3,10 +3,10 @@
 mod adapter;
 mod conversions;
 mod dataclass_copy;
-mod factory;
 mod handlers;
 mod policy;
 mod properties;
+mod selection;
 mod state_scope;
 mod traversal;
 
@@ -42,13 +42,14 @@ enum Pattern {
     State(ItemId, String),
     Chain(Vec<(ItemId, Vec<usize>)>),
     Adapter(Option<ItemId>, String, u64, Option<FileId>),
+    Backend(FileId, String, BTreeMap<ItemId, String>),
     Family(ItemId, String, Vec<(Option<ItemId>, String)>),
 }
 
 struct Site {
     at: (FileId, u32),
     quote: String,
-    /// The product role for a constructor switch.
+    /// The operation or product selected by a switch.
     role: String,
 }
 
@@ -105,9 +106,8 @@ impl Patterns {
             {
                 record(pattern, String::new());
             }
-            if rules.contains(&Smell::ConstructorFamily)
-                && let Some((pattern, role)) =
-                    factory::switch(&function.body[index..], items, resolver)
+            if let Some((pattern, role)) =
+                selection::switch(rules, &function.body, index, file, items, resolver)
             {
                 record(pattern, role);
             }
@@ -121,6 +121,10 @@ impl Patterns {
                 if sites.len() < 2 {
                     return None;
                 }
+                let roles = || {
+                    let names: BTreeSet<_> = sites.values().map(|s| s.role.as_str()).collect();
+                    (names.len() >= 2).then(|| names.into_iter().collect::<Vec<_>>().join(", "))
+                };
                 let (smell, detail) = match pattern {
                     Pattern::Policy(expression) => {
                         let mut modules = sites.keys().map(|id| model.items[id.index()].owner);
@@ -161,13 +165,20 @@ impl Patterns {
                         });
                         (Smell::RepeatedAdapter, format!("repeat the same fallback for `{name}`"))
                     }
+                    Pattern::Backend(_, selector, modules) => {
+                        let choices = modules
+                            .iter()
+                            .map(|(id, module)| format!("{} → {module}", model.qualified(*id)))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        (
+                            Smell::RepeatedBackend,
+                            format!("select backends by `{selector}` for {} ({choices})", roles()?),
+                        )
+                    }
                     Pattern::Family(_, selector, kinds) => {
                         let kinds: Vec<_> = kinds.iter().map(|(_, name)| name.as_str()).collect();
-                        let roles: BTreeSet<_> = sites.values().map(|s| s.role.as_str()).collect();
-                        if roles.len() < 2 {
-                            return None;
-                        }
-                        let roles = roles.into_iter().collect::<Vec<_>>().join(", ");
+                        let roles = roles()?;
                         (
                             Smell::ConstructorFamily,
                             format!("select {roles} with `{selector}` for {}", kinds.join(", ")),

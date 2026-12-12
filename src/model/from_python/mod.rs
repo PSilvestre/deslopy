@@ -37,29 +37,28 @@ use syntax::Syntax;
 use crate::{Error, TOOL};
 use ty_python_semantic::types::Type;
 
-/// The model of the project at `root`, whose `pyproject.toml` is `project`.
+/// The model of the project at `root`, whose `pyproject.toml` is `metadata`.
 /// `python` is the environment that `--python` names.
 pub(crate) fn build(
     root: &Path,
-    project: &toml::Table,
+    metadata: &toml::Table,
     python: Option<&Path>,
     scope: Option<&str>,
     checks: Checks,
 ) -> Result<Model, Error> {
-    let named = environment::named(root, project, python)?;
-    let outside = resolve::outside(project, &root.join("pyproject.toml").display().to_string())?;
+    let named = environment::named(root, metadata, python)?;
+    let outside = resolve::outside(metadata, &root.join("pyproject.toml").display().to_string())?;
     let root = environment::utf8(root)?;
     let mut db = Db::new(&root);
     let (paths, pages, complete) = db.project_files(&root);
     let layout = Layout::new(&root, &paths);
     let site_packages = db.resolve_from(layout.roots, named)?;
-    let required = environment::Required::new(project, &site_packages, db.python_version())?;
+    let required = environment::Required::new(metadata, &site_packages, db.python_version())?;
     let environment = environment::available(&required, db.environment());
     let mut model = Model { complete: complete && environment, ..Model::default() };
     model.readme = super::readme(root.as_std_path(), &mut model.complete);
     let field_checks = validation::field_checks(&checks);
     let mut found = references::Found::new(checks);
-    found.seen.external_uses(project, &pages)?;
     // The non-test files and the test files, each with its id and module.
     let (mut project, mut sources, mut tests) = (HashSet::new(), Vec::new(), Vec::new());
     for (path, (relative, module)) in paths.iter().zip(layout.files) {
@@ -99,6 +98,7 @@ pub(crate) fn build(
         inherit::read(&resolver, &model.items, &db.parsed(file).syntax().body, &mut inherited);
     }
     model.bases = inherit::merge(&mut model.items, &mut sites, &mut functions, inherited);
+    found.seen.external_uses(metadata, &pages, &model)?;
     for &(file, id, node) in &sources {
         let semantic = db.semantic(file);
         let resolver = Resolver::new(&semantic, &sites, &values, &outside);
@@ -123,14 +123,14 @@ pub(crate) fn build(
     model.references = found.references;
     model.wrappers = wrappers::settle(found.candidates, &functions);
     let subclasses = inherit::below(&model.bases);
-    found.seen.public_targets(&model, &subclasses);
+    found.seen.prepare_tests(&model, &subclasses);
     for &(file, id, node) in &tests {
         let origin = Origin { name: model.tree.display(node), node, file: id };
         let parsed = db.parsed(file);
         let body = &parsed.syntax().body;
         let semantic = db.semantic(file);
         let resolver = Resolver::new(&semantic, &sites, &values, &outside);
-        found.seen.test_uses(body, id, &resolver);
+        found.seen.test_uses(body, id, &resolver, &model);
         model.findings.extend(clocks::find(&semantic, &project, body, &origin));
     }
     model.findings.extend(found.switches.settle(&model, &subclasses));

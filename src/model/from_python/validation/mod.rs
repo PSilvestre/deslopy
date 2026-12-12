@@ -14,6 +14,7 @@ use ruff_text_size::{Ranged, TextSize};
 
 mod clients;
 mod delegation;
+mod documentation;
 mod paths;
 mod patterns;
 mod reductions;
@@ -73,6 +74,7 @@ pub(super) struct Seen {
     outside_uses: HashSet<String>,
     signatures: HashMap<ItemId, Signature>,
     calls: Vec<Call>,
+    test_arguments: Vec<Call>,
     /// Functions the code hands around, and classes it hands around: who calls them is unknown.
     escaped: HashSet<ItemId>,
     /// Classes passed as values, excluding annotations and built-in type checks.
@@ -82,7 +84,7 @@ pub(super) struct Seen {
     unresolved_attributes: HashSet<String>,
     /// What packages import in their `__init__`: their interface, which code outside the project calls.
     exported: HashSet<ItemId>,
-    /// Explicit exports through `__all__` or a public package.
+    /// Public exports, documented interfaces and application entry points.
     public: HashSet<ItemId>,
     initialized: HashSet<ItemId>,
     dynamic: HashSet<(ItemId, String)>,
@@ -268,29 +270,9 @@ impl Seen {
         if !matches!(kind, ItemKind::Function | ItemKind::Type) {
             return;
         }
-        let arguments = &call.arguments;
-        let passed = |value: &Expr| Argument {
-            choice: (self.review_calls || self.checks.contains(&Smell::SpeculativeGenerality))
-                .then(|| delegation::literal(value))
-                .flatten(),
-            none: resolver.may_be_none(value),
-            literal: value.as_boolean_literal_expr().map(|literal| literal.value),
-        };
-        self.calls.push(Call {
-            target: item,
-            discarded: matches!(parents, [.., AnyNodeRef::StmtExpr(_), AnyNodeRef::ExprCall(_)]),
-            positional: arguments.args.iter().map(passed).collect(),
-            keywords: (arguments.keywords.iter())
-                .filter_map(|keyword| {
-                    Some((keyword.arg.as_ref()?.to_string(), passed(&keyword.value)))
-                })
-                .collect(),
-            spread: arguments.args.iter().any(Expr::is_starred_expr)
-                || arguments.keywords.iter().any(|keyword| keyword.arg.is_none()),
-            bound: kind == ItemKind::Type || resolver.bound(expr),
-            site,
-            start: call.start(),
-        });
+        let choices = self.review_calls || self.checks.contains(&Smell::SpeculativeGenerality);
+        let discarded = matches!(parents, [.., AnyNodeRef::StmtExpr(_), AnyNodeRef::ExprCall(_)]);
+        self.calls.push(Call::read((item, kind), call, resolver, site, choices, discarded));
     }
 
     /// An annotation or a write in a later method does not establish a field on every instance.
@@ -515,7 +497,7 @@ impl Seen {
     ) -> Vec<Finding> {
         let boundary = |check: &Check| {
             let Some(id) = check.holder else { return false };
-            if self.exported(model, id) || self.public_api(model, id) {
+            if self.exposed(model, id) {
                 return true;
             }
             let Some(name) = check.subject.as_deref() else { return false };
@@ -638,9 +620,10 @@ impl Seen {
 
     /// Whether `item`, or its class, is in the package's interface: callers outside the project
     /// can call it.
-    fn exported(&self, model: &Model, item: ItemId) -> bool {
-        let parent = model.items[item.index()].parent;
-        self.exported.contains(&item) || parent.is_some_and(|class| self.exported.contains(&class))
+    fn exposed(&self, model: &Model, item: ItemId) -> bool {
+        self.public_api(model, item)
+            || self.exported.contains(&item)
+            || model.items[item.index()].parent.is_some_and(|class| self.exported.contains(&class))
     }
 
     fn public_api(&self, model: &Model, item: ItemId) -> bool {
@@ -672,11 +655,7 @@ impl Seen {
                 .filter(|&&item| items[item.index()].kind == ItemKind::Type)
                 .filter_map(|&class| constructor(class)),
         );
-        // A call of a class calls its constructor.
-        let callee = |call: &Call| match items[call.target.index()].kind {
-            ItemKind::Type => constructor(call.target),
-            _ => Some(call.target),
-        };
+        let callee = |call: &Call| call.callee(model, constructor);
         // A call through a protocol is one of each method of its name.
         let protocol_methods: HashSet<&str> = (items.iter())
             .filter(|item| item.parent.is_some_and(|class| kinds.protocols.contains(&class)))
@@ -702,24 +681,23 @@ impl Seen {
             .collect();
         let delegates = std::mem::take(&mut self.delegates);
         let mut findings = self.paths(model, &fixed, below);
-        let mut calls: HashMap<ItemId, Vec<&Call>> = HashMap::new();
-        for call in &self.calls {
-            if let Some(target) = callee(call) {
-                calls.entry(target).or_default().push(call);
-            }
-        }
+        let calls = Call::by_target(&self.calls, callee);
+        let tests = Call::by_target(&self.test_arguments, callee);
         findings.extend(self.delegations(delegates, model, &calls, &fixed));
         for (&function, signature) in &self.signatures {
             let item = &items[function.index()];
             let Some(seen) = calls.get(&function) else { continue };
-            if fixed.contains(&function) || self.exported(model, function) {
+            if fixed.contains(&function) || self.exposed(model, function) {
                 continue;
             }
-            let internal = model.complete && !self.public_api(model, function);
             let tracked = model.complete && !self.outside_uses.contains(bare(&item.name));
             let calls = Calls { name: &model.qualified(function), signature, seen };
-            findings.extend(calls.findings(internal, tracked));
-            if internal && tracked && signature.review && !self.tested.contains(bare(&item.name)) {
+            findings.extend(calls.findings(
+                model.complete,
+                tracked,
+                tests.get(&function).map_or(&[], Vec::as_slice),
+            ));
+            if tracked && signature.review && !self.tested.contains(bare(&item.name)) {
                 findings.extend(calls.reductions(&self.checks));
             }
         }
@@ -788,6 +766,61 @@ impl Seen {
 }
 
 impl Call {
+    fn read(
+        (target, kind): (ItemId, ItemKind),
+        call: &ExprCall,
+        resolver: &Resolver<'_, '_>,
+        site: (FileId, u32),
+        choices: bool,
+        discarded: bool,
+    ) -> Self {
+        let arguments = &call.arguments;
+        let passed = |value: &Expr| Argument {
+            choice: choices.then(|| delegation::literal(value)).flatten(),
+            none: resolver.may_be_none(value),
+            literal: value.as_boolean_literal_expr().map(|literal| literal.value),
+        };
+        Self {
+            target,
+            discarded,
+            positional: arguments.args.iter().map(passed).collect(),
+            keywords: (arguments.keywords.iter())
+                .filter_map(|keyword| {
+                    Some((keyword.arg.as_ref()?.to_string(), passed(&keyword.value)))
+                })
+                .collect(),
+            spread: arguments.args.iter().any(Expr::is_starred_expr)
+                || arguments.keywords.iter().any(|keyword| keyword.arg.is_none()),
+            bound: kind == ItemKind::Type || resolver.bound(&call.func),
+            site,
+            start: call.start(),
+        }
+    }
+
+    fn callee(
+        &self,
+        model: &Model,
+        constructor: impl Fn(ItemId) -> Option<ItemId>,
+    ) -> Option<ItemId> {
+        match model.items[self.target.index()].kind {
+            ItemKind::Type => constructor(self.target),
+            _ => Some(self.target),
+        }
+    }
+
+    fn by_target(
+        calls: &[Self],
+        callee: impl Fn(&Self) -> Option<ItemId>,
+    ) -> HashMap<ItemId, Vec<&Self>> {
+        let mut grouped = HashMap::<_, Vec<_>>::new();
+        for call in calls {
+            if let Some(target) = callee(call) {
+                grouped.entry(target).or_default().push(call);
+            }
+        }
+        grouped
+    }
+
     /// What the call passes for `parameter`: nothing, if its default holds.
     fn passes(&self, parameter: &Parameter) -> Option<&Argument> {
         if self.spread {
@@ -815,7 +848,7 @@ impl Calls<'_> {
         self.signature.finding(smell, self.name, param, message, sites)
     }
 
-    fn findings(&self, internal: bool, tracked: bool) -> Vec<Finding> {
+    fn findings(&self, internal: bool, tracked: bool, tests: &[&Call]) -> Vec<Finding> {
         let mut hits = Vec::new();
         let (name, n) = (self.name, self.seen.len());
         if tracked
@@ -840,7 +873,10 @@ impl Calls<'_> {
             if !internal {
                 continue;
             }
-            if p.optional && self.seen.iter().all(|call| call.passes(p).is_some_and(|a| !a.none)) {
+            if p.optional
+                && self.seen.iter().all(|call| call.passes(p).is_some_and(|a| !a.none))
+                && !tests.iter().any(|call| call.passes(p).is_some_and(|a| a.none))
+            {
                 let (count, pass) = (counted(n, "call"), agreeing(n, "passes", "pass"));
                 let message = format!(
                     "`{name}` lets `{}` be None, but its {count} never {pass} None",

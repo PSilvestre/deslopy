@@ -73,8 +73,10 @@ rules! {
     ShallowModule, "shallow-module", Error, "A module exposes too much of its interface relative to what it hides";
     WideDirectory, "wide-directory", Error, "A directory holds too many files and subdirectories";
     LongFile, "long-file", Error, "A source file exceeds the maximum line count";
-    CompatShim, "compat-shim", Error, "Code is kept only for old callers"
-        => CompatShim, "also at", "move its callers to what replaces it, then remove it";
+    CompatShim, "compat-shim", Error, "Code explicitly marks a deprecation"
+        => CompatShim, "also at", "check the support period and migrate callers before removal";
+    CompatComment, "compat-comment", Off, "A declaration mentions compatibility with old callers"
+        => CompatComment, "also at", "check whether callers still need this interface";
     OverValidation, "over-validation", Error, "A function checks for a value that no caller passes"
         => OverValidation, "its calls are at", "take None out of its type, and remove the checks for None"
         => DecidedCheck, "the same check is at", "the type and the check disagree: if the type is right, remove the check; if a value can break the type, fix the type, or check the value once where it enters the project and give it a type that says so"
@@ -139,6 +141,8 @@ rules! {
         select RepeatedTraversal, "the other sites are at", "share an iterator that yields each node before it reads its children";
     RepeatedAdapter, "repeated-adapter", Off, "Functions repeat a capability check and its fallback"
         select RepeatedAdapter, "the other sites are at", "share the translation in one function, preserving its error handling";
+    RepeatedBackend, "repeated-backend", Off, "Functions select the same backend modules for different operations"
+        select RepeatedBackend, "the other sites are at", "share the backend selection and preserve each operation's arguments and errors";
     ConstructorFamily, "constructor-family", Off, "Separate switches choose matching families of constructors"
         select ConstructorFamily, "the other sites are at", "select the constructors together and pass each caller the constructor it needs";
     DataclassCopy, "dataclass-copy", Off, "A second constructor changes one dataclass field"

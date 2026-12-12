@@ -113,8 +113,14 @@ fn entries(text: &str, path: &Path, reasons: bool) -> Result<BTreeSet<Entry>, Er
 
 /// A pattern identifies its functions as a set. Lists can name them in source order.
 fn entry_key(lint: Lint, key: &str) -> String {
-    if matches!(lint, Lint::RepeatedTraversal | Lint::RepeatedAdapter | Lint::ConstructorFamily)
-        && let Some((functions, detail)) = key.split_once(": ")
+    if matches!(
+        lint,
+        Lint::RepeatedTraversal
+            | Lint::RepeatedAdapter
+            | Lint::ConstructorFamily
+            | Lint::RepeatedBackend
+            | Lint::RepeatedHandlerChain
+    ) && let Some((functions, detail)) = key.split_once(": ")
     {
         let mut names: Vec<_> = functions.split(", ").collect();
         names.sort_unstable();

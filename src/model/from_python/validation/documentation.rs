@@ -3,24 +3,25 @@
 use pulldown_cmark::{Event, Parser, Tag};
 use ruff_db::system::SystemPathBuf;
 
-use super::application::Application;
 use crate::Error;
+use std::collections::HashSet;
 
-pub(super) fn read(pages: &[SystemPathBuf], app: &mut Application) -> Result<(), Error> {
+pub(super) fn read(pages: &[SystemPathBuf]) -> Result<HashSet<String>, Error> {
+    let mut names = HashSet::new();
     for page in pages {
         let bytes =
             std::fs::read(page.as_std_path()).map_err(|e| Error::new(format!("{page}: {e}")))?;
         let text = String::from_utf8_lossy(&bytes);
         if page.extension() == Some("md") {
-            markdown(&text, app);
+            markdown(&text, &mut names);
         } else {
-            sphinx(&text, app);
+            sphinx(&text, &mut names);
         }
     }
-    Ok(())
+    Ok(names)
 }
 
-fn markdown(text: &str, app: &mut Application) {
+fn markdown(text: &str, names: &mut HashSet<String>) {
     if !text.contains(":::") {
         return;
     }
@@ -31,14 +32,14 @@ fn markdown(text: &str, app: &mut Application) {
                 if let Some(name) = line.strip_prefix("::: ").map(str::trim)
                     && name.contains('.')
                 {
-                    app.literal(name);
+                    names.insert(name.to_owned());
                 }
             }
         }
     }
 }
 
-fn sphinx(text: &str, app: &mut Application) {
+fn sphinx(text: &str, names: &mut HashSet<String>) {
     let mut module = "";
     for line in text.lines() {
         let Some((directive, value)) = line.strip_prefix(".. ").and_then(|s| s.split_once("::"))
@@ -53,9 +54,9 @@ fn sphinx(text: &str, app: &mut Application) {
                 let relative = !name.contains('.')
                     || (directive.ends_with("method") && name.matches('.').count() == 1);
                 if !module.is_empty() && relative {
-                    app.literal(&format!("{module}.{name}"));
+                    names.insert(format!("{module}.{name}"));
                 } else if name.contains('.') {
-                    app.literal(name);
+                    names.insert(name.to_owned());
                 }
             }
             _ => {}

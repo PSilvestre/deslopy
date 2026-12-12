@@ -2,7 +2,6 @@
 
 mod application;
 mod collapse;
-mod documentation;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,6 +30,7 @@ pub(super) struct Paths {
     modules: HashMap<NodeId, Finding>,
     imports: HashSet<String>,
     imported: HashSet<ItemId>,
+    containers: HashSet<ItemId>,
     test_names: HashSet<String>,
     unused: Vec<(ItemId, [Site; 2])>,
     test_calls: HashMap<ItemId, BTreeSet<Site>>,
@@ -104,23 +104,6 @@ impl Paths {
         names(path, &mut self.mentions);
     }
 
-    fn test_call(
-        &mut self,
-        call: &ExprCall,
-        file: FileId,
-        aliases: &HashSet<&str>,
-        resolver: &Resolver<'_, '_>,
-    ) {
-        if !self.test_calls.is_empty()
-            && let Some(name) = last_name(&call.func)
-            && (self.test_names.contains(name) || aliases.contains(name))
-            && let Some(id) = resolver.single(&call.func)
-            && let Some(sites) = self.test_calls.get_mut(&id)
-        {
-            sites.insert((file, resolver.line(call)));
-        }
-    }
-
     fn collect(
         &mut self,
         body: &[Stmt],
@@ -138,7 +121,13 @@ impl Paths {
         let classes =
             methods || application || collapse || checks.contains(&Smell::DeletionCandidate);
         if classes || tests {
-            self.module(body, origin, resolver, package, tests);
+            self.module(
+                body,
+                origin,
+                resolver,
+                package,
+                tests || checks.contains(&Smell::DeletionCandidate),
+            );
         }
         let function = |stmt: &Stmt, method: bool| {
             let f = stmt.as_function_def_stmt()?;
@@ -195,13 +184,13 @@ impl Paths {
         origin: &Origin,
         resolver: &Resolver<'_, '_>,
         package: bool,
-        tests: bool,
+        track_imports: bool,
     ) {
         self.application.module(body, origin, package);
         let mut classes = HashSet::new();
         for stmt in statements(body) {
             imports(stmt, &mut self.imports);
-            if tests
+            if track_imports
                 && !package
                 && let Stmt::ImportFrom(import) = stmt
             {
@@ -267,17 +256,21 @@ impl Seen {
         &mut self,
         project: &toml::Table,
         pages: &[ruff_db::system::SystemPathBuf],
+        model: &Model,
     ) -> Result<(), crate::Error> {
-        if self.scope >= PathScope::Literals {
-            documentation::read(pages, &mut self.paths.application)?;
-        }
-        if self.scope != PathScope::Off
-            && let Some(metadata) = project.get("project")
-        {
+        if let Some(metadata) = project.get("project") {
             for section in ["scripts", "gui-scripts", "entry-points"] {
                 if let Some(value) = metadata.get(section) {
                     self.entry_point(value);
                 }
+            }
+        }
+        let names = super::documentation::read(pages)?;
+        for (index, item) in model.items.iter().enumerate() {
+            let module = model.tree.display(item.owner);
+            let key = format!("{module}.{}", item.name);
+            if names.contains(&key) || self.paths.application.declared(&module, &key) {
+                self.public.insert(ItemId::new(index));
             }
         }
         Ok(())
@@ -331,15 +324,33 @@ impl Seen {
             || app.exposed(&module, &item.name)
     }
 
+    pub(in crate::model::from_python) fn prepare_tests(&mut self, model: &Model, below: &Bases) {
+        // A documented member also keeps its enclosing class and file alive.
+        for &id in self.public.iter().chain(&self.exported) {
+            let item = &model.items[id.index()];
+            self.paths.modules.remove(&item.owner);
+            self.paths.containers.extend(item.parent);
+        }
+        for (&id, signature) in &self.signatures {
+            if signature.params.iter().any(|p| p.optional) {
+                let item = &model.items[id.index()];
+                let target =
+                    if bare(&item.name) == "__init__" { item.parent.unwrap_or(id) } else { id };
+                self.paths.test_names.insert(bare(&model.items[target.index()].name).to_owned());
+            }
+        }
+        self.public_targets(model, below);
+    }
+
     /// A production reference rules out both unused definitions and test helpers.
-    pub(in crate::model::from_python) fn public_targets(&mut self, model: &Model, below: &Bases) {
+    fn public_targets(&mut self, model: &Model, below: &Bases) {
         let functions = self.checks.contains(&Smell::TestOnlyFunction);
         let methods = self.checks.contains(&Smell::TestOnlyMethod);
         let unused = self.checks.contains(&Smell::UnusedPublicMethod);
         if !model.complete || !(functions || methods || unused) {
             return;
         }
-        let mut used = std::mem::take(&mut self.paths.imported);
+        let mut used = HashSet::new();
         let mut clients = HashMap::<_, BTreeMap<_, _>>::new();
         for r in &model.references {
             used.insert(r.item);
@@ -378,7 +389,8 @@ impl Seen {
                 Some(_) => false,
                 None => {
                     functions
-                        && !self.exported(model, id)
+                        && !self.paths.imported.contains(&id)
+                        && !self.exposed(model, id)
                         && !self.paths.application.exposed(&model.tree.display(item.owner), name)
                 }
             };
@@ -389,13 +401,51 @@ impl Seen {
         }
     }
 
+    fn test_call(
+        &mut self,
+        call: &ExprCall,
+        file: FileId,
+        aliases: &HashSet<&str>,
+        resolver: &Resolver<'_, '_>,
+        model: &Model,
+    ) {
+        let Some(name) = last_name(&call.func) else { return };
+        if !self.paths.test_names.contains(name) && !aliases.contains(name) {
+            return;
+        }
+        let passes_none = call
+            .arguments
+            .args
+            .iter()
+            .chain(call.arguments.keywords.iter().map(|kw| &kw.value))
+            .any(Expr::is_none_literal_expr);
+        if !passes_none && self.paths.test_calls.is_empty() {
+            return;
+        }
+        let Some(id) = resolver.single(&call.func) else { return };
+        if let Some(sites) = self.paths.test_calls.get_mut(&id) {
+            sites.insert((file, resolver.line(call)));
+        }
+        if passes_none {
+            self.test_arguments.push(super::Call::read(
+                (id, model.items[id.index()].kind),
+                call,
+                resolver,
+                (file, resolver.line(call)),
+                false,
+                false,
+            ));
+        }
+    }
+
     pub(in crate::model::from_python) fn test_uses(
         &mut self,
         body: &[Stmt],
         file: FileId,
         resolver: &Resolver<'_, '_>,
+        model: &Model,
     ) {
-        if !self.tracks_names() {
+        if !self.tracks_names() && self.paths.test_names.is_empty() {
             return;
         }
         let names = self.review_calls || self.scope != PathScope::Off;
@@ -416,7 +466,7 @@ impl Seen {
         }
         any_over_body(body, |expr| {
             if let Expr::Call(call) = expr {
-                self.paths.test_call(call, file, &aliases, resolver);
+                self.test_call(call, file, &aliases, resolver, model);
             } else if let Expr::StringLiteral(s) = expr {
                 self.outside_use(s.value.to_str());
             } else if matches!(expr, Expr::Name(_) | Expr::Attribute(_))
@@ -506,7 +556,8 @@ impl Seen {
     }
 
     fn protected(&self, model: &Model, id: ItemId, fixed: &HashSet<ItemId>) -> bool {
-        self.exported(model, id)
+        self.exposed(model, id)
+            || self.paths.containers.contains(&id)
             || model.items[id.index()].parent.is_some_and(|p| self.escaped.contains(&p))
             || self.indirect(model, id, fixed)
     }
@@ -610,6 +661,10 @@ impl Seen {
                 && item.parent.is_none_or(|p| !classes.contains(&p))
         });
         graph.connect(model, &classes);
+        // An import alone can expose an otherwise uncalled definition.
+        for &id in &self.paths.imported {
+            graph.callers.entry(id).or_insert_with(|| BTreeSet::from([None]));
+        }
         for mut hit in modules.into_values() {
             let lines = model.files[hit.at.0.index()].lines;
             hit.notes.push(format!(

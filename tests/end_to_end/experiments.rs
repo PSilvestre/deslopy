@@ -233,156 +233,13 @@ fn incomplete_scans_withhold_both_path_reports() {
 }
 
 #[test]
-fn verified_patch_excludes_test_side_effects_and_leaves_sources_intact() {
-    let root = project("clean", None, "verified-patch");
-    let path = root.join("items.py");
-    let source = "def items():\n    return list([1, 2])\n";
-    fs::write(&path, source).unwrap();
-    fs::write(
-        root.join("verify.py"),
-        r"
-from items import items
-from pathlib import Path
-assert items() == [1, 2]
-assert not Path('ran').exists()
-Path('ran').touch()
-print('checked')
-",
-    )
-    .unwrap();
-    let output = run(
-        &root,
-        &["fix", "--verify", "python3 verify.py", "--verify", "python3 -m compileall -q items.py"],
-    );
-    assert_eq!(output.code, Some(0), "{}", output.stderr);
-    assert_eq!(output.stderr.matches("checked").count(), 2);
-    assert!(output.stdout.contains("+    return [1, 2]"));
-    assert!(!output.stdout.contains("checked"));
-    assert_eq!(fs::read_to_string(path).unwrap(), source);
-    assert!(!root.join("ran").exists());
-}
-
-#[test]
-fn failed_checks_never_emit_a_patch() {
-    let root = project("clean", None, "failed-patch");
-    let source = "xs = tuple(tuple(range(3)))\n";
-    fs::write(root.join("items.py"), source).unwrap();
-    for (check, when) in [
-        ("raise SystemExit(1)", "before editing"),
-        ("assert 'tuple(tuple' in open('items.py').read()", "after editing"),
-    ] {
-        fs::write(root.join("verify.py"), check).unwrap();
-        let output = run(&root, &["fix", "--verify", "python3 verify.py"]);
-        assert_eq!(output.code, Some(1));
-        assert_eq!(output.stdout, "");
-        assert!(output.stderr.contains(when), "{}", output.stderr);
-        assert_eq!(fs::read_to_string(root.join("items.py")).unwrap(), source);
+fn fix_is_a_module_name_and_patch_flags_are_unknown() {
+    let root = project("clean", None, "fix-module");
+    fs::write(root.join("fix.py"), "def repair(): pass\n").unwrap();
+    assert_eq!(run(&root, &["fix", "--json"]).code, Some(0));
+    for flag in ["--deletion-plan", "--delete", "--verify"] {
+        assert_eq!(run(&root, &["fix", flag]).code, Some(2));
     }
-}
-
-#[test]
-fn verification_retries_files_together_and_skips_ambiguous_or_commented_edits() {
-    let root = project("clean", None, "partial-patch");
-    fs::write(root.join("a.py"), "xs = tuple(list(range(3)))\n").unwrap();
-    fs::write(root.join("b.py"), "xs = list([2])\n").unwrap();
-    fs::write(root.join("c.py"), "xs = list([3])\n").unwrap();
-    fs::write(root.join("keep.py"), "xs = list([1]), list([2])\nys = list( # required\n    [3])\n")
-        .unwrap();
-    fs::write(root.join("verify.py"), "assert 'list([2])' in open('b.py').read()\n").unwrap();
-    let output = run(&root, &["fix", "--verify", "python3 verify.py"]);
-    assert_eq!(output.code, Some(0), "{}", output.stderr);
-    assert!(output.stdout.contains("+xs = tuple(range(3))"));
-    assert!(output.stdout.contains("+xs = [3]"));
-    assert!(!output.stdout.contains("b.py") && !output.stdout.contains("keep.py"));
-    assert!(output.stderr.contains("Rejected b.py"));
-}
-
-#[test]
-fn verification_stops_on_an_incomplete_project() {
-    let root = project("clean", None, "incomplete-patch");
-    fs::write(root.join("bad.py"), "def bad(:").unwrap();
-    fs::write(root.join("items.py"), "xs = list([1])").unwrap();
-    let output = run(&root, &["fix", "--verify", "python3 -c 'print(123)'"]);
-    assert_eq!(output.code, Some(1));
-    assert_eq!(output.stdout, "");
-    assert!(output.stderr.contains("Incomplete scan"));
-}
-
-#[test]
-fn deletion_plan_includes_helpers_and_tests_can_reject_the_group() {
-    let root = project("paths", None, "delete-plan");
-    let plan = run(&root, &["fix", "--deletion-plan"]);
-    assert_eq!(plan.code, Some(0), "{}", plan.stderr);
-    let report: serde_json::Value = serde_json::from_str(&plan.stdout).unwrap();
-    assert_eq!(report["groups"]["service._unused"].as_array().unwrap().len(), 4);
-
-    let rejected = run(&root, &["fix", "--delete", "--verify", "python3 test_demo.py"]);
-    assert_eq!(rejected.code, Some(1), "{}", rejected.stderr);
-    assert_eq!(rejected.stdout, "");
-    assert!(rejected.stderr.contains("after editing"));
-}
-
-#[test]
-fn verified_deletions_keep_cross_file_groups_intact() {
-    let root = project("paths", None, "delete-imports");
-    fs::write(root.join("test_demo.py"), "from service import run\nassert run(1) == (4, 2)\n")
-        .unwrap();
-    let output =
-        run(&root, &["fix", "--delete", "service._unused", "--verify", "python3 test_demo.py"]);
-    assert_eq!(output.code, Some(0), "{}", output.stderr);
-    assert!(output.stderr.contains("Verified deletion service._unused"));
-    for name in ["_unused", "_left", "_right", "_leaf"] {
-        assert!(output.stdout.contains(&format!("-def {name}(")), "{}", output.stdout);
-    }
-    assert!(output.stdout.contains("+from middle import _adapt, _shared"));
-    assert!(!output.stdout.contains("-def _shared"));
-    assert!(fs::read_to_string(root.join("middle.py")).unwrap().contains("def _leaf"));
-}
-
-#[test]
-fn deletion_retries_independent_groups_in_one_file_and_deletes_whole_files() {
-    let root = project("clean", None, "delete-groups");
-    let source = "class Live:\n    def _old(self): return 1\n\nclass _Gone:\n    pass\n\ndef _keep(): return list([1])\n";
-    fs::write(root.join("service.py"), source).unwrap();
-    fs::write(root.join("_retired.py"), "def run(): return 2").unwrap();
-    fs::write(root.join("test_api.py"), "from service import Live, _keep\nassert _keep() == [1]\n")
-        .unwrap();
-    let output = run(&root, &["fix", "--delete", "--verify", "python3 test_api.py"]);
-    assert_eq!(output.code, Some(0), "{}", output.stderr);
-    assert!(output.stderr.contains("Rejected service._keep"), "{}", output.stderr);
-    assert_eq!(fs::read_to_string(root.join("service.py")).unwrap(), source);
-    assert!(root.join("_retired.py").exists());
-    super::git(&root, &["init", "-q"]);
-    fs::write(root.join("verified.patch"), output.stdout).unwrap();
-    super::git(&root, &["apply", "verified.patch"]);
-    assert!(!root.join("_retired.py").exists());
-    let edited = fs::read_to_string(root.join("service.py")).unwrap();
-    assert!(edited.contains("class Live:\n    pass"), "{edited}");
-    assert!(edited.contains("def _keep(): return list([1])"));
-    assert!(!edited.contains("_Gone"));
-}
-
-#[test]
-fn deletion_requires_a_candidate_and_an_unchanged_result() {
-    let root = project("clean", None, "delete-guard");
-    fs::write(root.join("_old.py"), "def run(): return 1\n").unwrap();
-    fs::write(
-        root.join("test_guard.py"),
-        "import sys\nfrom pathlib import Path\nPath(sys.argv[1]).touch()\n",
-    )
-    .unwrap();
-    for args in [
-        &["fix", "--delete", "unknown", "--verify", "python3 test_guard.py _old.py"][..],
-        &["fix", "--delete", "--verify", "python3 test_guard.py _old.py"],
-        &["fix", "--delete", "--verify", "python3 -c 'raise SystemExit(1)'"],
-    ] {
-        let output = run(&root, args);
-        assert_eq!(output.code, Some(1), "{}", output.stderr);
-        assert_eq!(output.stdout, "");
-    }
-    let output = run(&root, &["fix", "--verify", "python3 test_guard.py _old.py"]);
-    assert_eq!(output.code, Some(0));
-    assert_eq!(output.stdout, "");
 }
 
 const STRUCTURE: [&str; 2] = ["unreachable-subsystem", "collapsible-abstraction"];
@@ -554,10 +411,11 @@ fn replay_counts_deleted_definitions_and_ignores_moves_and_tests() {
         super::git(&root, &["commit", "-qm", name]);
     };
     fs::write(root.join("pyproject.toml"), "[project.scripts]\nstart = 'app:main'\n").unwrap();
-    fs::write(root.join("app.py"), "def main(): return 1\ndef old(): return _leaf()\ndef _leaf(): return 2\ndef _move(): return 3\n").unwrap();
+    fs::write(root.join("app.py"), "def main(): return 1\ndef _stable(): return 7\ndef old(): return _leaf()\ndef _leaf(): return 2\ndef _move(): return 3\n").unwrap();
     fs::write(root.join("test_app.py"), "def test_old(): pass\n").unwrap();
+    fs::write(root.join("README.md"), "::: app._stable\n").unwrap();
     commit("before");
-    fs::write(root.join("app.py"), "def main(): return 1\n").unwrap();
+    fs::write(root.join("app.py"), "def main(): return 1\ndef _stable(): return 7\n").unwrap();
     fs::write(root.join("other.py"), "def _move(): return 3\n").unwrap();
     fs::remove_file(root.join("test_app.py")).unwrap();
     commit("after");
@@ -1085,5 +943,267 @@ def _unused(): return 2
         for key in ["one._unused", "two._old"] {
             assert!(hits.iter().any(|h| h["lint"] == "deletion-candidate" && h["key"] == key));
         }
+    }
+}
+
+#[test]
+fn external_interfaces_protect_signatures_helpers_and_whole_modules() {
+    let root = project("clean", None, "external-interfaces");
+    fs::write(root.join("_plugin.py"), "class Plugin:\n    def render(self): return 42\n").unwrap();
+    fs::write(root.join("test_plugin.py"), "from _plugin import Plugin\nPlugin().render()\n")
+        .unwrap();
+    fs::write(
+        root.join("service.py"),
+        "
+class Base:
+    field = 1
+class Child(Base):
+    field = 2
+
+def fetch(n: int | None): return n
+def exported(n: int | None): return n
+def other(n: int | None): return n
+def start(n: int | None): return n
+def _imported(): return 1
+def _unused(): return 1
+fetch(1)
+exported(1)
+other(1)
+start(1)
+",
+    )
+    .unwrap();
+    fs::write(
+        root.join("consumer.py"),
+        "from service import _imported as handler, exported as exported\n",
+    )
+    .unwrap();
+    fs::write(root.join("README.md"), "::: _plugin.Plugin\n\n::: service.fetch\n").unwrap();
+    let rules = ["over-validation", "test-only-method", "deletion-candidate"];
+    for checks in
+        ["", "deletion-candidate='warn'", "deletion-candidate='warn'\ntest-only-method='warn'"]
+    {
+        fs::write(
+            root.join("pyproject.toml"),
+            format!("[project.scripts]\napp='service:start'\n[tool.deslopy.lints]\n{checks}\n"),
+        )
+        .unwrap();
+        let hits = chosen_findings(&root, &rules);
+        let keys: Vec<_> = hits.iter().map(|h| h["key"].as_str().unwrap()).collect();
+        let mut expected = vec!["service.other(n)"];
+        if !checks.is_empty() {
+            expected.push("service._unused");
+        }
+        assert_eq!(keys, expected);
+    }
+}
+
+#[test]
+fn tests_can_disprove_a_none_claim_without_creating_production_calls() {
+    let root = project("clean", None, "none-counterexample");
+    fs::write(
+        root.join("service.py"),
+        "
+def reset(x: int | None, y: int | None): return x, y
+def example(x: int | None): return x
+class Store:
+    def __init__(self, n: int | None): self.n = n
+    def set(self, n: int | None): self.n = n
+reset(1, 2)
+Store(3).set(4)
+",
+    )
+    .unwrap();
+    fs::write(
+        root.join("test_api.py"),
+        "
+from service import reset as restore, Store as S, example
+restore(1, y=None)
+S(None).set(None)
+example(1)
+",
+    )
+    .unwrap();
+    for rules in [&[][..], &["test-only-function", "unused-return-value"]] {
+        choose_rules(&root, rules);
+        let hits = chosen_findings(&root, &["over-validation"]);
+        let keys: Vec<_> = hits.iter().map(|h| h["key"].as_str().unwrap()).collect();
+        assert_eq!(keys, ["service.reset(x)"]);
+    }
+}
+
+#[test]
+fn explicit_deprecations_are_distinct_from_notes_and_examples() {
+    let root = project("clean", None, "explicit-deprecations");
+    fs::write(
+        root.join("api.py"),
+        "
+import warnings
+from typing_extensions import deprecated
+
+# For backward compatibility
+@deprecated('use load')
+def old(): pass
+
+def warn():
+    warnings.warn('use load', category=DeprecationWarning)
+
+def pending():
+    warnings.warn(PendingDeprecationWarning('use load'))
+
+class Old:
+    '''Original interface.
+
+    .. deprecated:: 1.0
+    '''
+
+@route(deprecated=True)
+def route_old(): pass
+
+@route(deprecated=False)
+def route_current(): pass
+
+def quoted():
+    '''> DEPRECATED: Use load.'''
+
+def soft():
+    '''Soft-deprecated, use load.'''
+
+# For backward compatibility
+alias = old
+
+def load():
+    '''This feature is not yet deprecated.'''
+
+def help_text():
+    '''If the command is marked as deprecated, show a warning.'''
+
+def link():
+    '''Use this instead of the deprecated Path.link_to.'''
+",
+    )
+    .unwrap();
+    let rules = ["compat-shim", "compat-comment"];
+    for notes in [false, true] {
+        if notes {
+            choose_rules(&root, &rules[1..]);
+        }
+        let hits = chosen_findings(&root, &rules);
+        let mut keys: Vec<_> = hits
+            .iter()
+            .filter(|h| h["lint"] == rules[0])
+            .map(|h| h["key"].as_str().unwrap())
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "api.Old",
+                "api.old",
+                "api.pending",
+                "api.quoted",
+                "api.route_old",
+                "api.soft",
+                "api.warn"
+            ]
+        );
+        let weak: Vec<_> = hits
+            .iter()
+            .filter(|h| h["lint"] == rules[1])
+            .map(|h| h["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(weak, if notes { &["api.alias"][..] } else { &[] });
+    }
+}
+
+#[test]
+fn equivalent_handler_and_factory_branches_preserve_pattern_identity() {
+    for (fixture, file, rule, original, equivalent, different) in [
+        (
+            "python_patterns",
+            "forms.py",
+            "repeated-handler-chain",
+            "found = cache(query)\n    if found is not None:",
+            "if (found := cache(query)) is not None:",
+            "if (found := cache(query)):",
+        ),
+        (
+            "patterns",
+            "backends.py",
+            "constructor-family",
+            "elif settings.backend is Backend.JSON:",
+            "if settings.backend is Backend.JSON:",
+            "if settings.backend is Backend.CSV:",
+        ),
+    ] {
+        let root = project(fixture, None, rule);
+        choose_rules(&root, &[rule]);
+        let path = root.join(file);
+        let source = fs::read_to_string(&path).unwrap();
+        let keys = || {
+            chosen_findings(&root, &[rule])
+                .into_iter()
+                .map(|h| h["key"].clone())
+                .collect::<Vec<_>>()
+        };
+        let expected = keys();
+        assert_eq!(expected.len(), 1);
+        fs::write(&path, source.replacen(original, equivalent, 1)).unwrap();
+        assert_eq!(keys(), expected, "{rule}");
+        fs::write(&path, source.replacen(original, different, 1)).unwrap();
+        assert!(keys().is_empty(), "{rule}");
+    }
+}
+
+#[test]
+fn backend_selection_requires_the_same_mapping_and_distinct_operations() {
+    let root = project("clean", None, "backend-selection");
+    for module in ["alpha", "beta"] {
+        fs::write(
+            root.join(format!("{module}.py")),
+            "def encode(x): return x\ndef decode(x): return x\n",
+        )
+        .unwrap();
+    }
+    let path = root.join("codec.py");
+    let code = "
+import alpha, beta
+A, B = 1, 2
+
+def dump(kind, value):
+    if kind == A:
+        return alpha.encode(value)
+    elif kind == B:
+        return beta.encode(value)
+    raise ValueError(kind)
+
+def load(kind, data):
+    if kind == B:
+        return beta.decode(data)
+    if kind == A:
+        return alpha.decode(data)
+    raise ValueError(kind)
+";
+    fs::write(&path, code).unwrap();
+    let rules = ["repeated-backend"];
+    assert_eq!(chosen_findings(&root, &rules), [] as [serde_json::Value; 0]);
+    choose_rules(&root, &rules);
+    let hits = chosen_findings(&root, &rules);
+    assert_eq!(hits.len(), 1);
+    let key = hits[0]["key"].as_str().unwrap();
+    for detail in ["codec.dump", "codec.load", "alpha", "beta", "encode", "decode"] {
+        assert!(key.contains(detail), "{key}");
+    }
+    for different in [
+        code.replace("beta.decode", "alpha.decode")
+            .replace("return alpha.decode(data)\n    raise", "return beta.decode(data)\n    raise"),
+        code.replace("decode", "encode"),
+        code.replace("beta.decode", "alpha.decode"),
+        code.replace("beta.decode", "beta.encode"),
+        code.replace("if kind == B:", "if data == B:"),
+        code.replace("return alpha.decode(data)", "return data"),
+    ] {
+        fs::write(&path, &different).unwrap();
+        assert!(chosen_findings(&root, &rules).is_empty(), "{different}");
     }
 }

@@ -169,13 +169,22 @@ Test code counts.
 
 ## compat-shim
 
-This check finds code kept for old callers. It looks for these signals.
+This check reports explicit deprecation markers.
 
-- A comment marks a deprecation or says the code keeps backward compatibility.
-- A comment mentions a legacy API or connects a shim to old callers, an alias, or planned removal.
-- The code emits a deprecation warning or uses `@deprecated`.
+- A function or class uses `@deprecated` or a decorator with `deprecated=True`.
+- A call to `warn` uses `DeprecationWarning`, `PendingDeprecationWarning` or `FutureWarning`.
+- A docstring starts with a label such as `Deprecated.`, `Deprecated:` or `Soft-deprecated,`.
+  Markdown block quotes and a Sphinx `.. deprecated::` directive also qualify.
 
-A mention of a legacy format or a wrapper alone does not qualify. Review comments before removing code.
+The check matches names in the source. A warning can apply to one argument.
+Check the support period before removing an API.
+
+## compat-comment
+
+This experimental check defaults to off. It looks for compatibility notes on declarations.
+It reads the comment directly above a declaration or the first line of its docstring.
+For example, `# For backward compatibility` above an alias qualifies.
+An explicit deprecation takes precedence over a note on the same declaration.
 
 ## over-validation
 
@@ -191,7 +200,8 @@ A check for what the project always has:
 
 What it misses:
 
-- It counts only the calls that ty resolves, outside tests.
+- It counts production calls that ty resolves. A resolved test call that passes `None` can rule out a parameter finding.
+  A test alone cannot establish that a parameter never receives `None`.
 - A result qualifies only when ty can rule out an implicit return. A context manager can suppress an exception.
 - It does not report a function that code hands around, that a decorator wraps, or that a
   method of the same name can stand in for.
@@ -199,6 +209,7 @@ What it misses:
   outside the project can pass None to it.
 - It also skips signature and type checks for public APIs in a literal module `__all__`.
   This includes imported aliases and public methods of exported classes.
+- The same protection applies to [documented APIs](#documented-apis), project entry points and explicit re-exports such as `from api import load as load`.
 - A parameter check can guard an external input. The rule skips public parameters without a known caller.
   It also skips a parameter if a call can supply `None` or an unknown value.
 - An annotation alone does not create a field. The rule looks for direct assignments in the class or its constructor.
@@ -484,10 +495,6 @@ The check skips calls that discard the result. A bare call can keep an object al
 It also skips custom constructors, argument unpacking, and conversions to mappings or sets.
 Check identity before removing a copy. For example, `tuple(items)` can return the original tuple.
 
-The experimental `deslopy fix --verify "python3 -m pytest"` command prints a patch for unambiguous matches.
-It skips overlapping edits, ambiguous lines and edits that would remove comments.
-It reads UTF-8 source and uses the local Python parser. Use a Python version that supports the project's syntax.
-
 ## unreachable-subsystem
 
 This experimental check defaults to off. It needs a complete scan.
@@ -516,7 +523,7 @@ The report groups `old` and `helper`. The path from `main` keeps `shared` out of
 
 ### Documented APIs
 
-`unreachable-subsystem`, `test-only-function`, `test-only-method` and `unused-public-method` check explicit API declarations.
+Signature checks and checks for unused code share explicit API declarations.
 They read Markdown and reStructuredText in `doc/`, `docs/`, `README.md` and `README.rst` at the project root.
 
 - In Markdown, use a mkdocstrings directive such as `::: shop.orders.Cart`.
@@ -524,7 +531,8 @@ They read Markdown and reStructuredText in `doc/`, `docs/`, `README.md` and `REA
   The checks also recognize `autofunction`, `automethod`, `py:class`, `py:function`, `py:method` and `currentmodule`.
 
 Use the name from the defining module. A class declaration protects its public methods.
-A declaration for `shop.orders.Cart.total` protects that method alone.
+A declaration for `shop.orders.Cart.total` protects that method and keeps the class and module out of whole-definition deletion reports.
+Other methods remain eligible for individual findings.
 Examples in code blocks and mentions in prose do not declare an API.
 
 ## test-only-function
@@ -651,28 +659,13 @@ The check skips these classes and their methods.
 Whole classes can contain plain methods, docstrings and `pass`. Whole modules can also contain imports and plain classes.
 The estimate counts each definition once. A whole module report counts every file line, including comments and imports.
 
-The check uses names in imports, strings and project entry points to protect possible users.
+The check uses imports, strings, project entry points and [documented APIs](#documented-apis) to protect possible users.
+A resolved import can keep an otherwise uncalled function out of the report.
 A note identifies names that also occur in tests. Unrelated code can use the same name.
 Check dynamic imports, plugin registration, import side effects and external users before you delete code.
 
 If `compat-shim` flags the same definition in the same file, deslopy reports the higher severity.
-At equal severity it reports `compat-shim`. This affects lint reports and baselines. The deletion plan still lists the group.
-
-### Verify a deletion
-
-`deslopy fix --deletion-plan` lists each key with its source files, modules and line numbers.
-`deslopy fix --delete --verify "python3 -m pytest -q"` tries all groups together.
-To test one group, put its key after `--delete`. Both commands enable this check for one scan.
-
-The command removes each group as a unit in a fresh copy. It can remove a whole file.
-It inserts `pass` if the last method leaves a class empty.
-It can remove names from simple, single-line imports in files that lose definitions.
-It skips groups that require changes to complex imports in those files.
-Check imports in other files, test coverage and external callers before applying the patch.
-Make sure the tests import the temporary copy. An editable installation can still point at the original checkout.
-
-If the batch fails, the command retries groups in key order. It keeps each group that passes with earlier changes.
-The order can affect which groups pass. The command emits no patch if the original fails or all groups fail.
+At equal severity it reports `compat-shim`. This affects lint reports and baselines.
 
 ## forwarding-chain
 
@@ -791,14 +784,27 @@ This experimental check defaults to off.
 
 Share the translation in a function, or reuse an existing method with that behavior.
 
+## repeated-backend
+
+Two functions in one file choose the same backend modules for different operations. This experimental check defaults to off.
+
+- Both functions test the same selector name against the same project constants.
+- Each constant selects the same module in both functions. At least two modules must participate.
+- Every branch returns a direct call to a project function on that module.
+- Each switch calls one operation, such as `encode`. Another switch must call a different operation, such as `decode`.
+
+Consider a shared function that selects the module. Keep any differences in arguments and errors.
+See the [dnspython example](pattern-trials.md#strategy).
+
 ## constructor-family
 
 Two functions use the same setting to choose different product roles. This experimental check defaults to off.
 
 - The selector must resolve to the same project field or module variable, with the same expression at both sites.
-- Each `if` chain or `match` must test the same two or more enum members or strings.
+- Each switch must test the same two or more enum members or strings.
+  Both selection checks accept `if`/`elif`, consecutive `if` statements with early returns, and `match`.
 - Each arm must return a direct call to a project class. Its name must match the kind and role, such as `CsvReader`.
-- A default may raise. A guard, a default product, or a separate parameter in each function excludes the candidate.
+- A default may raise. A `case` guard, a default product, or a separate parameter in each function excludes the candidate.
 
 Choose the reader and writer together in one table. Each caller can still supply its own constructor arguments.
 
@@ -831,6 +837,7 @@ Consider a descriptor when it reduces code and retains public types and document
 
 Two functions try the same project functions in order. Each handler receives the same positional parameter slots across callers.
 Each caller returns the first result other than `None`. An exhausted chain returns `None`.
+A caller can assign the result separately or use `if (result := lookup(key)) is not None:`.
 The check skips truth tests, alternate fallbacks, extra operations, and exception handling.
 A single dispatch function can preserve the order and stop condition. This experimental check defaults to off.
 

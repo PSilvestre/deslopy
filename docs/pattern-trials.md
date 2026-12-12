@@ -33,6 +33,19 @@ Both YAML tags produced the same bytes, error messages, and error lines on five 
 Here, reusing the existing method costs less than introducing an adapter class.
 [PyYAML byte constructors](https://github.com/yaml/pyyaml/blob/6.0.4/lib/yaml/constructor.py#L297-L311)
 
+## Strategy
+
+In dnspython 2.9.1, `dns.inet.inet_pton` and `inet_ntop` both choose between `dns.ipv4` and `dns.ipv6`.
+The first calls `inet_aton`. The second calls `inet_ntoa`.
+The experimental `repeated-backend` check found this pair in a complete package scan.
+It compares the mapping from constants to modules, independent of branch order.
+
+The IPv6 call to `inet_aton` passes an extra argument.
+In a temporary copy, one function returned the two converters. A wrapper kept that extra argument.
+Nine cases gave the same results and errors, including a scoped IPv6 address and an unknown family.
+The warning disappeared, but this version added four lines. For two stable choices, keep the original branches.
+This example informed the design. It gives no estimate of precision on other projects.
+
 ## Abstract Factory
 
 Find separate switches that select matching **families of constructors**.
@@ -271,7 +284,8 @@ python3 scripts/replay.py ../tinygrad --warn temporary-list 1732f1ba83d9481c2d3a
 ```
 
 Repeat `--warn` to enable more rules. Use `--binary` to compare builds and `--python` to select the project environment.
-The script extracts tracked Python files and stubs into temporary directories. It supplies a fresh configuration and disables history.
+The script extracts tracked Python files, stubs, Markdown and reStructuredText into temporary directories.
+It supplies a fresh configuration and disables history.
 It keeps the target names of scripts and plugins from project metadata.
 It stops on incomplete scans. Each JSON line gives the commit, parent, scan times, diagnostic counts and key changes.
 Scan times exclude Git operations. Net lines count deletions minus additions across all `.py` files, including tests.
@@ -426,19 +440,6 @@ I also changed two package copies to test the class and module checks.
 I removed the import of `rich._extension` and the call to `_WrapASGI2` in Starlette.
 Each report appeared after the edit and disappeared when I restored the reference.
 These controlled edits test detection. They give no evidence that either package can drop that code.
-
-### Verified patches
-
-I ran the fix command in temporary copies of Scour 0.38.2 and Hyperlink 21.0.0.
-Scour passed 264 tests before and after. The patch removed two list constructors and saved no lines.
-Hyperlink passed 119 deterministic tests before and after. Its patch removed one tuple constructor and saved two lines.
-I excluded the Hypothesis module after its earlier failure on the original source.
-Both patches passed `git apply --check`. The CLI tests also cover a failed baseline and a partially successful batch.
-
-I tested the deletion command on the same two-line application method.
-The command ran 14 selected Torch integration tests on the original copy and again on the edited copy.
-Both runs passed. The patch removed the method and one blank line. It passed `git apply --check`.
-An end-to-end test imports a candidate from a test module. Its verification fails and the command emits no patch.
 
 ### Reachability and abstraction trials
 
@@ -603,3 +604,25 @@ All default reports stayed the same.
 
 The share of clear cleanups rose from 25% to 60% on this sample.
 These examples informed both changes. Test on fresh projects before changing the defaults.
+
+### Shared caller evidence and deprecations
+
+I compared the same 12 revisions and documentation files with `f1dd216`.
+The checks now share explicit exports, API declarations and entry points.
+Only production calls support a claim that no caller passes `None`. A test can disprove it.
+
+| Default findings | Before | After |
+| --- | ---: | ---: |
+| `compat-shim` | 64 | 43 |
+| `over-validation` | 101 | 98 |
+| `literal-flag` | 27 | 15 |
+| All checks | 523 | 487 |
+
+Trio explicitly re-exports both socket reset functions. Its tests pass `None` to both.
+Typer describes how to render a deprecated command in its help text. That description no longer triggers an error.
+The explicit `deprecated=True` decorator on its example command still does.
+
+I checked the seven experimental path rules, `compat-comment`, `repeated-backend`, `constructor-family` and `repeated-handler-chain`.
+The path rules kept their five warnings. The comment check found three compatibility modules in virtualenv.
+The three design pattern checks found no matches in this sample.
+These counts measure changes in reports. They do not measure precision.

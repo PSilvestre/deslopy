@@ -1,11 +1,4 @@
-//! `compat-shim`: code kept only for old callers. Such code says so: a comment
-//! or a docstring calls it deprecated, legacy, a shim, or there for backward
-//! compatibility; it warns of its own deprecation; or `@deprecated` marks it.
-//! A comment that names whose legacy it is speaks of other code: "JAX's
-//! legacy spelling", "the legacy `DLPack` capsule". So does a name:
-//! `JAX_LEGACY_PRNG`.
-//! A finding is about the innermost definition that holds the place, with the
-//! comments over it: a function, a class, or a name a module or class binds.
+//! Separate explicit deprecation from compatibility notes attached to a declaration.
 
 use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor};
 use ruff_python_ast::{Expr, Stmt};
@@ -16,184 +9,152 @@ use crate::model::from_python::definitions::last_name;
 use crate::model::from_python::{Origin, Source};
 use crate::model::{Finding, Smell};
 
-/// Words by which a comment says code is kept for old callers.
-const SAYS: [&str; 6] =
-    ["backward compat", "backwards compat", "deprecated", "legacy", "shim", "shims"];
-
-/// The word of [`SAYS`] that `comment` says of the code it is about. Part
-/// of a name, `JAX_LEGACY_PRNG`, is no word. It says it of other code when
-/// it names its owner: with a possessive before the word, or a name after
-/// it, a word in capitals and small letters.
-fn says(comment: &str) -> Option<&'static str> {
-    let lower = comment.to_ascii_lowercase().replace('-', " ");
-    let compatibility = [
-        "compat",
-        "legacy api",
-        "for legacy",
-        "for callers",
-        "legacy callers",
-        "for old ",
-        "for older ",
-        "alias",
-        "retained",
-        "will be removed",
-        "for removal",
-    ]
-    .iter()
-    .any(|clue| lower.contains(clue));
-    SAYS.into_iter().find(|says| {
-        if matches!(*says, "legacy" | "shim" | "shims") && !compatibility {
-            return false;
-        }
-        lower.match_indices(says).any(|(at, _)| {
-            let identifier = |c: char| c.is_alphanumeric() || c == '_';
-            // The stem covers "compat", "compatible" and "compatibility".
-            let suffix = &lower[at + says.len()..];
-            let stem = says.ends_with("compat") && suffix.starts_with('i');
-            let joined =
-                comment[..at].ends_with(identifier) || (!stem && suffix.starts_with(identifier));
-            let before = comment[..at].split_whitespace().next_back();
-            let owned = before.is_some_and(|word| word.ends_with("'s") || word.ends_with("’s"));
-            let (word, after) = comment[at..].split_once(char::is_whitespace).unwrap_or_default();
-            let named = after.split_whitespace().next().is_some_and(|next| {
-                next.starts_with(char::is_uppercase) && next.contains(char::is_lowercase)
-            });
-            let negated = before.is_some_and(|word| word.eq_ignore_ascii_case("not"));
-            let other = negated || owned || (named && word.ends_with(char::is_alphanumeric));
-            !(joined || other)
-        })
-    })
-}
-
-/// The warnings by which code says it will go.
-const WARNINGS: [&str; 3] = ["DeprecationWarning", "FutureWarning", "PendingDeprecationWarning"];
-
-/// A finding for each definition in `body` that is kept for old callers.
 pub(super) fn find(
     source: &Source,
     body: &[Stmt],
     comments: &[Line],
     origin: &Origin,
 ) -> Vec<Finding> {
-    let mut definitions =
-        Definitions { source, names: Vec::new(), found: Vec::new(), marks: Vec::new() };
-    definitions.visit_body(body);
-    let mut marks = definitions.marks;
-    // Parameter descriptions and change notes can describe a different API.
-    let mut detail = None;
-    for comment in comments {
-        let text = comment.text.trim_start();
-        let indent = comment.text.len() - text.len();
-        if text.starts_with(":param ")
-            || text.starts_with("deprecated:")
-            || text.starts_with("shim:")
-            || text.starts_with(".. versionchanged::")
-            || text.starts_with(".. versionadded::")
-        {
-            detail = Some(indent);
-            continue;
-        }
-        if detail.is_some_and(|start| indent > start) && !text.starts_with('#') {
-            continue;
-        }
-        detail = None;
-        if let Some(says) = says(&comment.text) {
-            marks.push((comment.at, format!("a comment says \"{says}\"")));
-        }
-    }
-    marks.sort();
-    let mut found = Vec::new();
-    for (at, why) in marks {
-        let holds = |span: &&Span| (span.first..=span.last).contains(&at);
-        let name = definitions.found.iter().filter(holds).max_by_key(|span| span.first);
-        let (key, about) = match name {
-            Some(span) => (format!(".{}", span.name), format!("`{}.{}`", origin.name, span.name)),
-            None => (String::new(), format!("`{}`", origin.name)),
-        };
-        let quote = source.text_of(at).trim().to_owned();
-        let message = format!("{about} is kept for old callers: {why}");
-        found.push((key, message, (at, quote)));
-    }
-    origin.findings(Smell::CompatShim, found)
+    let mut scan = Deprecations {
+        source,
+        names: Vec::new(),
+        explicit: Vec::new(),
+        notes: Vec::new(),
+        comments,
+    };
+    scan.docstring(body);
+    scan.visit_body(body);
+    let mut hits = origin.findings(Smell::CompatShim, scan.explicit);
+    let mut notes = origin.findings(Smell::CompatComment, scan.notes);
+    notes.retain(|note| !hits.iter().any(|hit| hit.key == note.key));
+    hits.extend(notes);
+    hits
 }
 
-/// A definition's lines, with the comments and decorators over it.
-struct Span {
-    first: u32,
-    last: u32,
-    name: String,
-}
+type Mark = (String, String, (u32, String));
 
-struct Definitions<'a> {
+struct Deprecations<'a> {
     source: &'a Source<'a>,
-    /// The names of the classes and functions that hold the code being read,
-    /// each with whether it is a function.
     names: Vec<(&'a str, bool)>,
-    found: Vec<Span>,
-    /// The lines that warn of a deprecation, or mark it, and how.
-    marks: Vec<(u32, String)>,
+    explicit: Vec<Mark>,
+    notes: Vec<Mark>,
+    comments: &'a [Line],
 }
 
-impl Definitions<'_> {
-    fn define(&mut self, name: &str, stmt: &Stmt) {
-        let mut first = self.source.line(stmt.start());
-        while first > 1 && self.source.text_of(first - 1).trim_start().starts_with(['#', '@']) {
-            first -= 1;
+impl Deprecations<'_> {
+    fn mark(&self, at: u32, message: &str) -> Mark {
+        let key = self.names.iter().flat_map(|&(name, _)| [".", name]).collect();
+        (key, message.to_owned(), (at, self.source.text_of(at).trim().to_owned()))
+    }
+
+    fn note(&mut self, at: u32, text: &str) {
+        let text = text.to_ascii_lowercase().replace('-', " ");
+        if text.contains("backward compat")
+            || text.contains("backwards compat")
+            || (["legacy", "shim", "alias"].iter().any(|word| text.contains(word))
+                && (text.contains("for old ") || text.contains("for callers")))
+        {
+            self.notes.push(self.mark(at, "a note mentions compatibility with old callers"));
         }
-        let outer = self.names.iter().map(|(name, _)| *name);
-        let name = outer.chain([name]).collect::<Vec<_>>().join(".");
-        self.found.push(Span { first, last: self.source.line(stmt.end()), name });
+    }
+
+    fn docstring(&mut self, body: &[Stmt]) {
+        let Some(Stmt::Expr(stmt)) = body.first() else { return };
+        let Some(doc) = stmt.value.as_string_literal_expr() else { return };
+        let text = doc.value.to_str().trim_start();
+        let first = text.lines().next().unwrap_or_default();
+        let at = self.source.line(stmt.start());
+        let label =
+            first.trim_start_matches("> ").split(['.', ':', ',']).next().unwrap_or_default();
+        if label.eq_ignore_ascii_case("deprecated")
+            || label.eq_ignore_ascii_case("soft-deprecated")
+            || text.lines().any(|line| line.trim_start().starts_with(".. deprecated::"))
+        {
+            self.explicit.push(self.mark(at, "the docstring marks this API as deprecated"));
+        } else {
+            self.note(at, first);
+        }
     }
 }
 
-impl<'a> SourceOrderVisitor<'a> for Definitions<'a> {
+fn deprecated(expr: &Expr) -> bool {
+    last_name(expr) == Some("deprecated")
+        || expr.as_call_expr().is_some_and(|call| {
+            call.arguments.keywords.iter().any(|kw| {
+                kw.arg.as_deref() == Some("deprecated")
+                    && kw.value.as_boolean_literal_expr().is_some_and(|flag| flag.value)
+            })
+        })
+}
+
+impl<'a> SourceOrderVisitor<'a> for Deprecations<'a> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        let decorators = match stmt {
-            Stmt::FunctionDef(function) => {
-                Some((function.name.as_str(), &function.decorator_list, true))
+        let (name, function) = match stmt {
+            Stmt::FunctionDef(f) => (f.name.as_str(), true),
+            Stmt::ClassDef(c) => (c.name.as_str(), false),
+            Stmt::Assign(a)
+                if !self.names.last().is_some_and(|(_, f)| *f)
+                    && let [Expr::Name(n)] = a.targets.as_slice() =>
+            {
+                (n.id.as_str(), false)
             }
-            Stmt::ClassDef(class) => Some((class.name.as_str(), &class.decorator_list, false)),
+            Stmt::AnnAssign(a)
+                if !self.names.last().is_some_and(|(_, f)| *f)
+                    && let Expr::Name(n) = a.target.as_ref() =>
+            {
+                (n.id.as_str(), false)
+            }
+            _ => return source_order::walk_stmt(self, stmt),
+        };
+        self.names.push((name, function));
+        let at = self.source.line(stmt.start());
+        if let Ok(i) = self.comments.binary_search_by_key(&(at - 1), |line| line.at) {
+            let line = &self.comments[i];
+            if self.source.text_of(line.at).trim_start().starts_with('#') {
+                self.note(line.at, &line.text);
+            }
+        }
+        let definition = match stmt {
+            Stmt::FunctionDef(f) => Some((&f.decorator_list, &f.body)),
+            Stmt::ClassDef(c) => Some((&c.decorator_list, &c.body)),
             _ => None,
         };
-        if let Some((name, decorators, function)) = decorators {
-            self.define(name, stmt);
-            for decorator in
-                decorators.iter().filter(|d| last_name(&d.expression) == Some("deprecated"))
-            {
-                self.marks.push((
+        if let Some((decorators, body)) = definition {
+            for decorator in decorators.iter().filter(|d| deprecated(&d.expression)) {
+                self.explicit.push(self.mark(
                     self.source.line(decorator.start()),
-                    "`@deprecated` marks it".to_owned(),
+                    "a decorator marks this API as deprecated",
                 ));
             }
-            self.names.push((name, function));
-            source_order::walk_stmt(self, stmt);
-            self.names.pop();
-            return;
-        }
-        let target = match stmt {
-            Stmt::Assign(assign) => assign.targets.first(),
-            Stmt::AnnAssign(assign) => Some(&*assign.target),
-            _ => None,
-        };
-        let in_function = self.names.last().is_some_and(|(_, function)| *function);
-        if let Some(Expr::Name(name)) = target
-            && !in_function
-        {
-            self.define(&name.id, stmt);
+            self.docstring(body);
         }
         source_order::walk_stmt(self, stmt);
+        self.names.pop();
     }
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         if let Expr::Call(call) = expr
             && last_name(&call.func) == Some("warn")
         {
-            let (args, keywords) = (&call.arguments.args, &call.arguments.keywords);
-            let values = args.iter().chain(keywords.iter().map(|keyword| &keyword.value));
-            if let Some(warning) = values.filter_map(last_name).find(|name| WARNINGS.contains(name))
+            let category = call
+                .arguments
+                .find_argument("category", 1)
+                .and_then(|arg| last_name(arg.value()))
+                .or_else(|| {
+                    let message =
+                        call.arguments.find_argument("message", 0)?.value().as_call_expr()?;
+                    last_name(&message.func)
+                });
+            if let Some(
+                warning @ ("DeprecationWarning" | "FutureWarning" | "PendingDeprecationWarning"),
+            ) = category
             {
-                self.marks
-                    .push((self.source.line(call.start()), format!("it warns with `{warning}`")));
+                self.explicit.push(
+                    self.mark(
+                        self.source.line(call.start()),
+                        &format!("this code emits `{warning}`"),
+                    ),
+                );
             }
         }
         source_order::walk_expr(self, expr);

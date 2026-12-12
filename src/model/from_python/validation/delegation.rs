@@ -20,10 +20,7 @@ impl Seen {
         for (mut hit, functions) in delegates {
             if model.complete
                 && functions.iter().all(|&id| {
-                    calls.contains_key(&id)
-                        && !fixed.contains(&id)
-                        && !self.exported(model, id)
-                        && !self.public_api(model, id)
+                    calls.contains_key(&id) && !fixed.contains(&id) && !self.exposed(model, id)
                 })
             {
                 if let [factory] = functions[..] {

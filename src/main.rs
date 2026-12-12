@@ -58,7 +58,6 @@ struct Options {
     update_baseline: Option<PathBuf>,
     format: OutputFormat,
     full: bool,
-    deletion_plan: bool,
     python: Option<PathBuf>,
 }
 
@@ -67,12 +66,8 @@ fn usage() -> String {
         "\
 usage: {TOOL} [package_or_module] [--allow <path>] [--baseline <path>]
        [--update-baseline <path>] [--json | --sarif] [--full] [--python <path>]
-       {TOOL} fix [--delete [KEY]] --verify <command> [--verify <command> ...] [--python <path>]
-       {TOOL} fix --deletion-plan [--python <path>]
 
 Run the lints in the closest directory with a pyproject.toml.
-The experimental fix command checks temporary copies and prints a unified diff.
-Use --delete to try deletion groups instead of conversions. Use --deletion-plan to list the groups as JSON.
 
 options:
   <package_or_module>          check only one package or module (e.g. my_package.io)
@@ -111,13 +106,6 @@ const FLAGS: [(&str, bool); 7] = [
 /// No flag may be given more than once.
 fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
     let mut options = Options::default();
-    let arguments = match arguments {
-        [verb, plan, rest @ ..] if verb == "fix" && plan == "--deletion-plan" => {
-            options.deletion_plan = true;
-            rest
-        }
-        _ => arguments,
-    };
     let mut given = Vec::new();
     let mut words = arguments.iter().map(String::as_str).peekable();
     while let Some(word) = words.next() {
@@ -158,9 +146,6 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
             _ => unreachable!("{flag} has no meaning"),
         }
     }
-    if options.deletion_plan && given.iter().any(|&flag| flag != "--python") {
-        return Err("--deletion-plan accepts only --python".to_owned());
-    }
     let exclusive = [
         ("--json", "--sarif"),
         ("--baseline", "--update-baseline"),
@@ -192,15 +177,6 @@ fn main() -> ExitCode {
         println!("{TOOL} {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    if let [verb, rest @ ..] = arguments.as_slice()
-        && verb == "fix"
-        && rest.iter().any(|a| {
-            matches!(a.as_str(), "--delete" | "--verify" | "--help" | "-h")
-                || a.starts_with("--verify=")
-        })
-    {
-        return verified_patch(rest);
-    }
     let options = match parse_arguments(&arguments) {
         Ok(options) => options,
         Err(message) => {
@@ -229,12 +205,6 @@ fn run(options: Options) -> Result<bool, Error> {
     let project: toml::Table = text.parse().map_err(|e: toml::de::Error| failed(e.to_string()))?;
     let levels = Levels::read(&project).map_err(failed)?;
     limits::read(&project).map_err(failed)?;
-    if options.deletion_plan {
-        let checks = model::Checks::from([model::Smell::DeletionCandidate]);
-        let model = model::build(&root, &project, options.python.as_deref(), None, checks)?;
-        print_deletions(&model);
-        return Ok(model.complete);
-    }
     let asked = history::asked(&project).map_err(failed)?;
     let log = history::start(&root, asked)?;
     let allow = options.allow.as_deref().map(List::allow).transpose()?;
@@ -288,46 +258,4 @@ fn run(options: Options) -> Result<bool, Error> {
     };
     print!("{out}");
     Ok(format::passes(&reported, &levels, &passed))
-}
-
-/// Keep a group intact across files. The verifier must never parse human-readable notes.
-fn print_deletions(model: &model::Model) {
-    use serde_json::json;
-
-    let mut groups = std::collections::BTreeMap::new();
-    for hit in &model.findings {
-        if hit.smell != model::Smell::DeletionCandidate {
-            continue;
-        }
-        let sites: Vec<_> = std::iter::once(&hit.at)
-            .chain(&hit.also)
-            .map(|&(file, line)| {
-                let file = &model.files[file.index()];
-                json!({"file": file.path, "line": line, "module": model.tree.display(file.module)})
-            })
-            .collect();
-        groups.insert(&hit.key, sites);
-    }
-    println!("{}", json!({"complete": model.complete, "groups": groups}));
-}
-
-fn verified_patch(args: &[String]) -> ExitCode {
-    let run = || -> Result<_, Error> {
-        let failed = |e| Error::new(format!("cannot run fix with Python: {e}"));
-        let root = model::root(&std::env::current_dir().map_err(failed)?)?;
-        std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
-            .args(["-I", "-c", include_str!("../scripts/verified.py")])
-            .arg(std::env::current_exe().map_err(failed)?)
-            .args(args)
-            .current_dir(root)
-            .status()
-            .map_err(failed)
-    };
-    match run() {
-        Ok(status) => ExitCode::from(u8::from(!status.success())),
-        Err(error) => {
-            eprintln!("{TOOL}: {error}");
-            ExitCode::from(2)
-        }
-    }
 }

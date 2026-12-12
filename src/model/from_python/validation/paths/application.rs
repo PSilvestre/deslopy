@@ -69,10 +69,11 @@ impl Application {
 
     pub(super) fn target(&self, module: &str, name: &str) -> bool {
         let key = format!("{module}.{name}");
-        self.entries.contains(&key)
-            || self.plugins.contains(module)
-            || self.literals.contains(module)
-            || self.literals.contains(&key)
+        self.literals.contains(module) || self.literals.contains(&key)
+    }
+
+    pub(super) fn declared(&self, module: &str, key: &str) -> bool {
+        self.entries.contains(key) || self.plugins.contains(module)
     }
 
     fn eligible(&self, model: &Model, mut candidates: BTreeSet<ItemId>) -> BTreeSet<ItemId> {

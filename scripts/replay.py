@@ -95,6 +95,7 @@ def main():
         patterns = ["*" + ext for ext in (".py", ".pyi") if ext in suffixes]
         if not patterns:
             raise SystemExit(f"No Python files in {rev}")
+        patterns.extend("*" + ext for ext in (".md", ".rst") if ext in suffixes)
         archive = git("archive", "--format=tar", rev, "--", *patterns)
         with tempfile.TemporaryDirectory() as tmp:
             with tarfile.open(fileobj=io.BytesIO(archive)) as files:
