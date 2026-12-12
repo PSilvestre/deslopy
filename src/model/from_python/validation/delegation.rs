@@ -130,6 +130,7 @@ fn forwarder<'a>(
 
 pub(super) fn literal(expr: &Expr) -> Option<String> {
     match expr {
+        Expr::BooleanLiteral(b) => Some(if b.value { "True" } else { "False" }.to_owned()),
         Expr::StringLiteral(s) => Some(format!("{:?}", s.value.to_str())),
         Expr::NumberLiteral(n) if let Number::Int(value) = &n.value => Some(value.to_string()),
         _ => None,
@@ -146,6 +147,9 @@ pub(super) fn selector(function: &StmtFunctionDef) -> Option<(&str, String)> {
     let branch = body_without_leading_docstring(&function.body).first()?.as_if_stmt()?;
     let test = branch.test.as_compare_expr()?;
     if test.ops.as_ref() != [CmpOp::Eq] || branch.elif_else_clauses.is_empty() {
+        return None;
+    }
+    if test.second_operand().is_boolean_literal_expr() {
         return None;
     }
     Some((test.first_operand().as_name_expr()?.id.as_str(), literal(test.second_operand())?))

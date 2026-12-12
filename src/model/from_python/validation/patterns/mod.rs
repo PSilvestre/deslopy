@@ -1,6 +1,7 @@
 //! Evidence that Python code can share construction, access, dispatch, or traversal.
 
 mod adapter;
+mod conversions;
 mod dataclass_copy;
 mod factory;
 mod handlers;
@@ -23,7 +24,8 @@ pub(in crate::model::from_python) type Check =
 
 pub(in crate::model::from_python) fn field_checks(checks: &Checks) -> Vec<Check> {
     [
-        (Smell::DataclassCopy, dataclass_copy::find as Check),
+        (Smell::RedundantConversion, conversions::find as Check),
+        (Smell::DataclassCopy, dataclass_copy::find),
         (Smell::RedundantModel, dataclass_copy::conversions),
         (Smell::RepeatedProperty, properties::find),
     ]

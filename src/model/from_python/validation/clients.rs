@@ -82,11 +82,15 @@ impl<'a> Parameters<'a> {
     pub(super) fn normalized(&self, expr: &Expr) -> String {
         let mut normalized = expr.clone();
         self.visit_expr(&mut normalized);
-        Generator::new(&Indentation::default(), LineEnding::default())
-            .expr(&normalized)
-            .escape_debug()
-            .to_string()
+        render(&normalized)
     }
+}
+
+pub(super) fn render(expr: &Expr) -> String {
+    Generator::new(&Indentation::default(), LineEnding::default())
+        .expr(expr)
+        .escape_debug()
+        .to_string()
 }
 
 impl Transformer for Parameters<'_> {

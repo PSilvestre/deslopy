@@ -256,3 +256,65 @@ The remaining Python experiments had no findings. The new sample supplies no sec
 
 A separate scan of 124 README files found eight late examples, seven badge groups and three promotional claims.
 The other two README checks had no findings. The counts alone give no reason to change their defaults.
+
+## Simplification trials
+
+### Replay a change
+
+Use Python 3.12 or later and a checkout that contains each commit and its first parent.
+
+```sh
+cargo build --profile quick --locked
+python3 scripts/replay.py ../pytest --warn unused-parameter 537086ad6 166a857f3
+python3 scripts/replay.py ../tinygrad --warn redundant-conversion 1732f1ba83d9481c2d3a510cfa8877b386c25414
+```
+
+Repeat `--warn` to enable more rules. Use `--binary` to compare builds and `--python` to select the project environment.
+The script extracts tracked Python files and stubs into temporary directories. It supplies a fresh configuration and disables history.
+It stops on incomplete scans. Each JSON line gives the commit, parent, scan times, diagnostic counts and key changes.
+Scan times exclude Git operations. Net lines count deletions minus additions across all `.py` files, including tests.
+
+### Eight changes across four projects
+
+I selected five simplifications, two controls and one behavior change. The table counts each commit once.
+
+| Project and change | Expected result | Observed result with all five checks | Net lines removed |
+| --- | --- | --- | ---: |
+| [pytest 537086ad6](https://github.com/pytest-dev/pytest/commit/537086ad65ad988772a6da30ace686c699473704) | Parameter overwritten before use | `unused-parameter` | 0 |
+| [pytest 166a857f3](https://github.com/pytest-dev/pytest/commit/166a857f3a6375e72b9f4c65daf4d66f2e7d4ec7) | Control, the old code reads the parameter | No match | 16 |
+| [tinygrad permute](https://github.com/tinygrad/tinygrad/commit/1732f1ba83d9481c2d3a510cfa8877b386c25414) | Three temporary lists | Three `redundant-conversion` findings | −3 |
+| Application A | One boolean value at all calls | `dead-branch` | 40 |
+| Application A | Inline a helper with several statements | Missed | 44 |
+| Application A | Control, calls use both boolean values | No match | 3 |
+| Application B | Inline a private helper | `single-use-abstraction` | 179 |
+| Application B | Change which entries a mapping includes | `redundant-conversion` disappeared | −6 |
+
+Four of five simplifications cleared matching findings. Both controls stayed clear.
+With `dead-branch` off, `constant-argument` also found the boolean. Version 0.7.0 already flagged that parameter with `literal-flag`.
+The mapping change also removed a temporary list. The behavior change prevents us from counting it as a verified simplification.
+
+Count the lines for each edit separately. The private helper accounted for four lines, including two blank lines.
+The boolean edit removed three lines from the function itself. The pytest edit saved no lines.
+The tinygrad return statement grew by one line and eliminated three temporary lists.
+
+The 16 scans took 43.1 seconds with 0.7.0 and 44.4 seconds with the five experiments on.
+These totals come from one run per build. Repeat the trials before drawing conclusions about speed.
+
+### Manual review
+
+I enabled all experiments on the same 34 projects. Each new rule contributed five examples to the review.
+I sorted by project and key, then sampled each rule with Python's `random.Random(73)`.
+I counted a suggestion as useful if I could identify a local edit without an apparent interface or readability cost.
+
+| Rule | Findings | Worth pursuing out of five | Reason to keep the other code |
+| --- | ---: | ---: | --- |
+| `constant-argument` | 81 | 1 | Public clients can choose other values. |
+| `unused-parameter` | 195 | 3 | Implementations can share a calling convention. |
+| `single-use-abstraction` | 8 | 3 | A name can explain time rounding or a URL constraint. |
+| `dead-branch` | 5 | 0 | All five methods or functions expose options to possible external callers. |
+| `redundant-conversion` | 16 | 5 | Check exception behavior before changing a comprehension. |
+
+For example, Pydantic overwrites `obj` in `_resolve_self_type`. Its public `Color.as_named` can still need both fallback modes.
+The sample gives each rule equal weight. The 12 promising edits are a review judgment. We did not apply or test them.
+Keep these rules off by default. Try conversion edits in two independent projects first.
+The five warnings introduced in 0.7.0 still had no matches on the 34 projects. Their defaults stay unchanged.

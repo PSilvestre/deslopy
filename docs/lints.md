@@ -467,6 +467,55 @@ The expression must contain two comparisons and a number or string. Calls, attri
 The check compares parameters by position. The report uses `p0` for the first parameter and `p1` for the second.
 Share one predicate only when both decisions must change together.
 
+## Experimental simplifications
+
+These checks default to off. Enable each check separately.
+
+```toml
+[tool.deslopy.lints]
+constant-argument = "warn"
+unused-parameter = "warn"
+single-use-abstraction = "warn"
+dead-branch = "warn"
+redundant-conversion = "warn"
+```
+
+The first four checks require a complete scan and at least one known call.
+They skip explicit exports, callbacks, decorated functions, variadic signatures and calls with unpacked arguments.
+They also skip names that occur in tests. An unrelated name in a test can hide a finding.
+Check external clients before you change a signature. Clients can import a function without an explicit export.
+
+### constant-argument
+
+At least two known calls supply the same string, integer or boolean. An omitted argument stops the check.
+For example, if every call passes `scale=10`, consider putting the constant in the function.
+A more specific `dead-branch` or `speculative-generality` finding takes precedence.
+
+### unused-parameter
+
+A function never mentions a parameter, or initial assignments overwrite it before its first read.
+The check skips `self`, `cls`, names that start with `_`, and functions that inspect local variables.
+Check for side effects before you delete an argument such as `record_visit()`.
+
+### single-use-abstraction
+
+A private module function takes one required argument and returns one simple expression that uses it once.
+Only one call in the same file uses the function. Consider inlining `def _units(order): return int(order.quantity)`.
+Keep the helper if its name explains a decision or the type annotation protects a boundary.
+
+### dead-branch
+
+At least two known calls supply the same boolean. The function tests the parameter directly in an `if` or conditional expression.
+The test can include `not`. The check skips reassigned parameters. It does not infer conditions from comparisons.
+For example, if all calls pass `verbose=False`, check whether you can remove the body of `if verbose:`.
+
+### redundant-conversion
+
+A built-in collection constructor consumes a temporary list or tuple. For example, `tuple(list(xs))` can often become `tuple(xs)`.
+The check also finds list comprehensions inside `list` and `tuple`.
+Keep the intermediate list if eager evaluation affects exceptions, mutation or iteration order.
+A generator expression can change how Python handles `StopIteration`.
+
 ## repeated-operation
 
 Two client modules call the same two methods on one receiver. This experimental rule is off by default.

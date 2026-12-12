@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ruff_python_ast::comparable::ComparableExpr;
+use ruff_python_ast::helpers::{any_over_body, any_over_expr};
 use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor};
 use ruff_python_ast::{
     AnyNodeRef, CmpOp, Comprehension, Expr, ExprCall, ExprContext, Stmt, StmtFunctionDef, UnaryOp,
@@ -14,6 +15,7 @@ use ruff_text_size::{Ranged, TextSize};
 mod clients;
 mod delegation;
 mod patterns;
+mod reductions;
 pub(super) use patterns::field_checks;
 mod transfers;
 
@@ -33,6 +35,8 @@ const PLAIN: [&str; 5] = ["cache", "classmethod", "lru_cache", "override", "stat
 #[derive(Default)]
 pub(super) struct Seen {
     checks: Checks,
+    review_calls: bool,
+    tested: HashSet<String>,
     clients: Clients,
     delegates: Vec<(Finding, Vec<ItemId>)>,
     patterns: patterns::Patterns,
@@ -91,6 +95,8 @@ struct Signature {
     params: Vec<Parameter>,
     result: Option<(Parameter, usize)>,
     private_result: Option<Parameter>,
+    helper: Option<(Parameter, ruff_text_size::TextRange)>,
+    review: bool,
 }
 
 impl Signature {
@@ -112,6 +118,8 @@ enum Slot {
 #[derive(Default)]
 struct Parameter {
     optional: bool,
+    unused: bool,
+    condition: Option<u32>,
     flag: Option<bool>,
     selector: Option<String>,
     handoff: Option<(TextSize, Slot)>,
@@ -149,7 +157,11 @@ struct Call {
 
 impl Seen {
     pub(super) fn new(checks: Checks) -> Self {
-        Self { checks, ..Self::default() }
+        use Smell::{ConstantArgument, DeadBranch, SingleUseAbstraction, UnusedParameter};
+        let review_calls = [ConstantArgument, DeadBranch, SingleUseAbstraction, UnusedParameter]
+            .iter()
+            .any(|s| checks.contains(s));
+        Self { checks, review_calls, ..Self::default() }
     }
 
     pub(super) fn signature(
@@ -187,7 +199,15 @@ impl Seen {
         };
         let result = annotation.zip(returns).map(|(ty, count)| (result_at(ty), count));
         let private_result = (private && returns.is_some()).then(|| result_at(&function.name));
-        let signature = Signature { file, module, params, result, private_result };
+        let review = self.review_calls
+            && reductions::eligible(function)
+            && !self.signatures.contains_key(&item);
+        let helper = (review
+            && self.checks.contains(&Smell::SingleUseAbstraction)
+            && items[item.index()].parent.is_none()
+            && reductions::simple(function))
+        .then(|| (result_at(&function.name), function.range()));
+        let signature = Signature { file, module, params, result, private_result, helper, review };
         self.signatures.insert(item, signature);
     }
 
@@ -211,9 +231,7 @@ impl Seen {
         }
         let arguments = &call.arguments;
         let passed = |value: &Expr| Argument {
-            choice: self
-                .checks
-                .contains(&Smell::SpeculativeGenerality)
+            choice: (self.review_calls || self.checks.contains(&Smell::SpeculativeGenerality))
                 .then(|| delegation::literal(value))
                 .flatten(),
             none: resolver.may_be_none(value),
@@ -275,7 +293,7 @@ impl Seen {
         }
         if let Some(AnyNodeRef::StmtIf(branch)) = parent
             && branch.test.start() == call.start()
-            && ruff_python_ast::helpers::any_over_body(&branch.body, |expr| {
+            && any_over_body(&branch.body, |expr| {
                 let Some(method) = expr.as_call_expr().and_then(|c| c.func.as_attribute_expr())
                 else {
                     return false;
@@ -309,7 +327,7 @@ impl Seen {
         (file, module): (FileId, NodeId),
         resolver: &Resolver<'_, '_>,
     ) {
-        let operands: Vec<&Expr> = match expr {
+        let operands: &[Expr] = match expr {
             // An identity is no fact of the types, but `is None` is.
             Expr::Compare(compare)
                 if compare.ops.iter().any(|op| matches!(op, CmpOp::Is | CmpOp::IsNot))
@@ -317,33 +335,28 @@ impl Seen {
             {
                 return;
             }
-            Expr::Compare(compare) => compare.operands.iter().collect(),
+            Expr::Compare(compare) => &compare.operands,
             Expr::Call(call)
                 if matches!(
                     last_name(&call.func),
                     Some("isinstance" | "issubclass" | "callable")
                 ) =>
             {
-                call.arguments.args.iter().collect()
+                &call.arguments.args
             }
             _ => return,
         };
-        let constant = |operand: &&Expr| {
-            matches!(operand, Expr::Name(_) | Expr::Attribute(_)) && resolver.constant(operand)
-        };
-        // Where ty finds that code never runs, each check of it has an answer.
-        let failed = |operand: &&Expr| {
-            operand.as_name_expr().is_some_and(|name| after_failure(name.id.as_str(), parents))
-        };
-        if operands.iter().any(constant)
-            || operands.iter().any(|operand| resolver.unreachable(operand))
-            || operands.iter().any(failed)
-        {
+        // Types can give a fixed answer for unreachable code or a failed assignment.
+        if operands.iter().any(|operand| {
+            (matches!(operand, Expr::Name(_) | Expr::Attribute(_)) && resolver.constant(operand))
+                || resolver.unreachable(operand)
+                || operand.as_name_expr().is_some_and(|n| after_failure(n.id.as_str(), parents))
+        }) {
             return;
         }
         let Some(answer) = resolver.answer(expr) else { return };
         // A check can have a different answer on another supported interpreter.
-        if ruff_python_ast::helpers::any_over_expr(expr, |part| {
+        if any_over_expr(expr, |part| {
             let Expr::Attribute(attr) = part else { return false };
             matches!(attr.attr.as_str(), "version_info" | "platform" | "implementation")
                 && resolver.module_name(&attr.value) == Some("sys")
@@ -381,7 +394,8 @@ impl Seen {
     ) {
         let direct = called(expr, parents).is_some();
         if let Expr::Attribute(attribute) = expr
-            && (direct || self.checks.contains(&Smell::UnusedReturn))
+            && (direct || self.review_calls || self.checks.contains(&Smell::UnusedReturn))
+            && (direct || attribute.attr.starts_with('_'))
             && resolver.unknown(&attribute.value)
         {
             self.outside_use(attribute.attr.as_str());
@@ -393,29 +407,44 @@ impl Seen {
 
     /// A private name used by a test, by reflection or in an export list can have other callers.
     pub(super) fn outside_use(&mut self, name: &str) {
-        if self.checks.contains(&Smell::UnusedReturn) && name.starts_with('_') {
+        if (self.review_calls || self.checks.contains(&Smell::UnusedReturn))
+            && name.starts_with('_')
+        {
             self.outside_uses.insert(name.to_owned());
         }
     }
 
     pub(super) fn test_uses(&mut self, body: &[Stmt], resolver: &Resolver<'_, '_>) {
-        if !self.checks.contains(&Smell::UnusedReturn) {
+        if !self.review_calls && !self.checks.contains(&Smell::UnusedReturn) {
             return;
         }
         // A test can import a private function under a public name.
         let mut aliases = HashSet::new();
         for statement in super::definitions::statements(body) {
             if let Stmt::ImportFrom(import) = statement {
-                aliases.extend(import.names.iter().filter_map(|alias| alias.asname.as_deref()));
+                for alias in &import.names {
+                    if self.review_calls {
+                        self.tested.insert(alias.name.to_string());
+                    }
+                    aliases.extend(alias.asname.as_deref());
+                }
             }
         }
-        ruff_python_ast::helpers::any_over_body(body, |expr| {
+        any_over_body(body, |expr| {
             if let Expr::StringLiteral(s) = expr {
                 self.outside_use(s.value.to_str());
             } else if matches!(expr, Expr::Name(_) | Expr::Attribute(_))
                 && let Some(name) = last_name(expr)
-                && (name.starts_with('_') || aliases.contains(name))
             {
+                // Use a conservative name match. Resolving every public name loads the full test suite.
+                if self.review_calls {
+                    self.tested.insert(name.to_owned());
+                }
+                if !self.checks.contains(&Smell::UnusedReturn)
+                    || (!name.starts_with('_') && !aliases.contains(name))
+                {
+                    return false;
+                }
                 let items = resolver.items(expr);
                 if items.is_empty() {
                     self.outside_use(name);
@@ -430,7 +459,6 @@ impl Seen {
         });
     }
 
-    /// The findings of `over-validation`, `literal-flag` and `pass-through-parameter`.
     pub(super) fn settle(
         mut self,
         model: &Model,
@@ -666,6 +694,9 @@ impl Seen {
             let tracked = model.complete && !self.outside_uses.contains(bare(&item.name));
             let calls = Calls { name: &model.qualified(function), signature, seen };
             findings.extend(calls.findings(internal, tracked));
+            if internal && tracked && signature.review && !self.tested.contains(bare(&item.name)) {
+                findings.extend(calls.reductions(&self.checks));
+            }
         }
         findings.extend(self.decided(model, &calls, &fixed));
         findings.extend(self.pass_throughs(model, &fixed, callee));
@@ -693,25 +724,21 @@ impl Seen {
             {
                 continue;
             }
-            'handed: for (parameter, (start, slot)) in signature.handed() {
+            for (parameter, (start, slot)) in signature.handed() {
                 let Some(made) = calls.get(&(signature.file, *start)) else { continue };
-                let mut to = Vec::new();
-                for call in made {
-                    let target = callee(call).filter(|_| !call.spread);
-                    let Some((target, other)) =
-                        target.and_then(|target| Some((target, self.signatures.get(&target)?)))
-                    else {
-                        continue 'handed;
-                    };
-                    let Some(param) = other.params.iter().find(|p| match slot {
+                // Every possible target must accept the parameter in the same slot.
+                let destination = |call: &&Call| {
+                    let target = callee(call).filter(|_| !call.spread)?;
+                    let other = self.signatures.get(&target)?;
+                    let param = other.params.iter().find(|p| match slot {
                         Slot::At(at) => p.at == Some(at + usize::from(call.bound)),
                         Slot::Named(name) => p.name == *name,
-                    }) else {
-                        continue 'handed;
-                    };
-                    to.push(((target, param.name.as_str()), call.site, call.start));
+                    })?;
+                    Some(((target, param.name.as_str()), call.site, call.start))
+                };
+                if let Some(to) = made.iter().map(destination).collect::<Option<_>>() {
+                    legs.insert((function, parameter.name.as_str()), to);
                 }
-                legs.insert((function, parameter.name.as_str()), to);
             }
         }
         let forwarders: HashSet<ItemId> = (model.wrappers.iter())
@@ -738,17 +765,15 @@ impl Seen {
 impl Call {
     /// What the call passes for `parameter`: nothing, if its default holds.
     fn passes(&self, parameter: &Parameter) -> Option<&Argument> {
-        let (name, at) = (&parameter.name, parameter.at);
         if self.spread {
             // It may pass anything: `None`, or a value that is not written.
             return Some(&Argument { none: true, literal: None, choice: None });
         }
-        let keyword = self.keywords.iter().find(|(keyword, _)| keyword == name);
-        if let Some((_, argument)) = keyword {
-            return Some(argument);
-        }
-        let at = at.and_then(|at| at.checked_sub(usize::from(self.bound)));
-        at.and_then(|at| self.positional.get(at))
+        self.keywords
+            .iter()
+            .find(|(name, _)| name == &parameter.name)
+            .map(|(_, arg)| arg)
+            .or_else(|| self.positional.get(parameter.at?.checked_sub(usize::from(self.bound))?))
     }
 }
 
@@ -799,17 +824,21 @@ impl Calls<'_> {
                 hits.push(self.report(Smell::OverValidation, p, message));
             }
             if let Some(value) = &p.selector
-                && n >= 2
-                && self
-                    .seen
-                    .iter()
-                    .all(|call| call.passes(p).and_then(|a| a.choice.as_ref()) == Some(value))
+                && self.constant(p) == Some(value.as_str())
             {
                 let message = format!("all {n} calls to `{name}` select `{} = {value}`", p.name);
                 hits.push(self.report(Smell::SpeculativeGenerality, p, message));
             }
         }
         hits
+    }
+
+    fn constant(&self, p: &Parameter) -> Option<&str> {
+        let [first, rest @ ..] = self.seen else { return None };
+        let value = first.passes(p)?.choice.as_deref()?;
+        (!rest.is_empty()
+            && rest.iter().all(|c| c.passes(p).and_then(|a| a.choice.as_deref()) == Some(value)))
+        .then_some(value)
     }
 
     fn literal_flag(&self, flag: &Parameter) -> Option<Finding> {
@@ -864,13 +893,17 @@ struct Usage {
     definition: TextSize,
     references: usize,
     branch: bool,
+    condition: Option<u32>,
+    rebound: bool,
     consumed: bool,
     handoff: Option<(TextSize, Slot)>,
 }
 
 /// A direct argument counts as a reference. A nested use cannot form a forwarding chain.
 struct Uses<'a, 'r, 'db> {
-    resolver: Option<&'r Resolver<'r, 'db>>,
+    resolver: &'r Resolver<'r, 'db>,
+    clumps: bool,
+    branches: bool,
     params: HashMap<&'a str, Usage>,
     nested: usize,
 }
@@ -890,7 +923,8 @@ impl<'a, 'r, 'db> Uses<'a, 'r, 'db> {
                 (name.as_str(), Usage { definition: name.start(), ..Usage::default() })
             })
             .collect();
-        let mut uses = Self { params, resolver: clumps.then_some(resolver), nested: 0 };
+        let branches = checks.contains(&Smell::DeadBranch);
+        let mut uses = Self { params, resolver, clumps, branches, nested: 0 };
         uses.visit_body(&function.body);
         let selector = checks
             .contains(&Smell::SpeculativeGenerality)
@@ -928,6 +962,11 @@ impl<'a, 'r, 'db> Uses<'a, 'r, 'db> {
                         .as_ref()
                         .filter(|(subject, _)| *subject == name)
                         .map(|(_, value)| value.clone()),
+                    unused: usage.references == 0
+                        || (usage.rebound
+                            && checks.contains(&Smell::UnusedParameter)
+                            && reductions::overwritten(function, name)),
+                    condition: usage.condition.filter(|_| !usage.rebound),
                     consumed: usage.consumed,
                     handoff: usage.handoff.filter(|_| index >= skip && usage.references == 1),
                 }
@@ -947,14 +986,21 @@ impl<'a, 'r, 'db> Uses<'a, 'r, 'db> {
         }
     }
 
-    fn test(&mut self, test: &'a Expr) {
+    fn test(&mut self, test: &'a Expr, condition: bool) {
         match test {
             Expr::Name(name) => {
                 if let Some(usage) = self.params.get_mut(name.id.as_str()) {
                     usage.branch = true;
+                    if condition
+                        && self.branches
+                        && self.nested == 0
+                        && self.resolver.bound_at(name, usage.definition)
+                    {
+                        usage.condition.get_or_insert(self.resolver.line(test));
+                    }
                 }
             }
-            Expr::UnaryOp(not) if not.op == UnaryOp::Not => self.test(&not.operand),
+            Expr::UnaryOp(not) if not.op == UnaryOp::Not => self.test(&not.operand, condition),
             _ => {}
         }
     }
@@ -964,12 +1010,14 @@ impl<'a> SourceOrderVisitor<'a> for Uses<'a, '_, '_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         match stmt {
             Stmt::If(check) => {
-                self.test(&check.test);
+                self.test(&check.test, true);
                 let clauses = check.elif_else_clauses.iter();
-                clauses.filter_map(|clause| clause.test.as_ref()).for_each(|test| self.test(test));
+                clauses
+                    .filter_map(|clause| clause.test.as_ref())
+                    .for_each(|test| self.test(test, false));
             }
-            Stmt::While(check) => self.test(&check.test),
-            Stmt::Assert(check) => self.test(&check.test),
+            Stmt::While(check) => self.test(&check.test, false),
+            Stmt::Assert(check) => self.test(&check.test, false),
             _ => {}
         }
         let nested = matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_));
@@ -980,14 +1028,15 @@ impl<'a> SourceOrderVisitor<'a> for Uses<'a, '_, '_> {
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         match expr {
-            Expr::If(choice) => self.test(&choice.test),
-            Expr::BoolOp(both) => both.values.iter().for_each(|value| self.test(value)),
+            Expr::If(choice) => self.test(&choice.test, true),
+            Expr::BoolOp(both) => both.values.iter().for_each(|value| self.test(value, false)),
             Expr::Name(name) => {
                 if let Some(usage) = self.params.get_mut(name.id.as_str()) {
                     usage.references += 1;
+                    usage.rebound |= name.ctx != ExprContext::Load;
                     if self.nested == 0 && name.ctx == ExprContext::Load && !usage.consumed {
                         usage.consumed =
-                            self.resolver.is_some_and(|r| r.bound_at(name, usage.definition));
+                            self.clumps && self.resolver.bound_at(name, usage.definition);
                     }
                 }
             }
@@ -1014,7 +1063,7 @@ impl<'a> SourceOrderVisitor<'a> for Uses<'a, '_, '_> {
     }
 
     fn visit_comprehension(&mut self, comprehension: &'a Comprehension) {
-        comprehension.ifs.iter().for_each(|test| self.test(test));
+        comprehension.ifs.iter().for_each(|test| self.test(test, false));
         source_order::walk_comprehension(self, comprehension);
     }
 }
@@ -1056,7 +1105,7 @@ fn after_failure(name: &str, parents: &[AnyNodeRef<'_>]) -> bool {
         let [AnyNodeRef::StmtTry(attempt), inner] = pair else { return false };
         let cleanup = matches!(inner, AnyNodeRef::ExceptHandlerExceptHandler(_))
             || attempt.finalbody.iter().any(|stmt| stmt.range() == inner.range());
-        cleanup && ruff_python_ast::helpers::any_over_body(&attempt.body, |expr| {
+        cleanup && any_over_body(&attempt.body, |expr| {
             matches!(expr, Expr::Name(bound) if bound.ctx == ExprContext::Store && bound.id.as_str() == name)
         })
     })

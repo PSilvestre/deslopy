@@ -153,7 +153,7 @@ fn sarif_output_describes_every_lint() {
     assert_eq!(value["version"], "2.1.0");
     let driver = &value["runs"][0]["tool"]["driver"];
     assert_eq!(driver["name"], TOOL);
-    assert_eq!(driver["rules"].as_array().unwrap().len(), 40);
+    assert_eq!(driver["rules"].as_array().unwrap().len(), 45);
     assert_eq!(value["runs"][0]["results"], serde_json::json!([]));
 }
 
@@ -1838,4 +1838,124 @@ fn callbacks_and_public_interfaces_can_have_unseen_callers() {
     }
     let hits = chosen_findings(&root, &rules);
     assert!(hits.is_empty(), "{hits:?}");
+}
+
+const REDUCTIONS: [&str; 5] = [
+    "constant-argument",
+    "unused-parameter",
+    "single-use-abstraction",
+    "dead-branch",
+    "redundant-conversion",
+];
+
+#[test]
+fn reductions_show_one_edit_per_parameter_and_the_relevant_calls() {
+    let root = project("reductions", None, "reduction-hits");
+    assert_eq!(chosen_findings(&root, &REDUCTIONS), [] as [serde_json::Value; 0]);
+    choose_rules(&root, &REDUCTIONS);
+    let hits = chosen_findings(&root, &REDUCTIONS);
+    assert_eq!(hits.len(), 5, "{hits:?}");
+    for (lint, key) in REDUCTIONS.into_iter().zip([
+        "rates._price(scale)",
+        "rates._round(places)",
+        "rates._units",
+        "rates._display(verbose)",
+        "rates: tuple(list(values))",
+    ]) {
+        assert!(
+            hits.iter()
+                .any(|hit| hit["lint"] == lint && hit["key"] == key && hit["level"] == "warning"),
+            "{lint}: {hits:?}"
+        );
+    }
+}
+
+#[test]
+fn reductions_run_independently() {
+    let root = project("reductions", None, "reductions-one");
+    for rule in REDUCTIONS {
+        choose_rules(&root, &[rule]);
+        let hits = chosen_findings(&root, &REDUCTIONS);
+        // With dead-branch off, constant-argument also covers the boolean.
+        let count = if rule == "constant-argument" { 2 } else { 1 };
+        assert_eq!(hits.len(), count, "{rule}: {hits:?}");
+        assert!(hits.iter().all(|hit| hit["lint"] == rule));
+    }
+}
+
+#[test]
+fn incomplete_scans_skip_reductions_that_need_callers() {
+    let root = project("reductions", None, "reductions-incomplete");
+    choose_rules(&root, &REDUCTIONS);
+    std::fs::write(root.join("broken.py"), "def broken(:\n").unwrap();
+    let result = run(&root, &["--json"]);
+    let report: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(report["complete"], false);
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|hit| REDUCTIONS[..4].iter().all(|rule| hit["lint"] != *rule))
+    );
+}
+
+#[test]
+fn reductions_preserve_callbacks_reassigned_conditions_and_custom_constructors() {
+    let root = project("reductions", Some("controls"), "reduction-controls");
+    choose_rules(&root, &REDUCTIONS);
+    // Both calls pass False, but the function reassigns the parameter before the branch.
+    let hits = chosen_findings(&root, &REDUCTIONS);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["lint"], "constant-argument");
+    assert_eq!(hits[0]["key"], "rates._display(verbose)");
+}
+
+#[test]
+fn conversion_keys_survive_line_breaks_and_comments() {
+    let root = project("reductions", None, "conversion-stability");
+    let rules = ["redundant-conversion"];
+    choose_rules(&root, &rules);
+    let path = root.join("rates.py");
+    let mut keys = Vec::new();
+    for expr in ["tuple([x for x in xs])", "tuple([x  # item\n for x in xs])"] {
+        std::fs::write(&path, format!("def build(xs):\n    return {expr}\n")).unwrap();
+        let hits = chosen_findings(&root, &rules);
+        assert_eq!(hits.len(), 1);
+        keys.push(hits[0]["key"].clone());
+    }
+    assert_eq!(keys[0], keys[1]);
+}
+
+#[test]
+fn reductions_skip_indirect_calls_tests_and_missing_arguments() {
+    let root = project("reductions", None, "reduction-external");
+    choose_rules(&root, &REDUCTIONS);
+    std::fs::write(root.join("rates.py"), r"
+def _copy(x):
+    return int(x)
+
+def _recursive(x):
+    return _recursive(x)
+
+def _display(n, flag):
+    if flag:
+        return str(n)
+    return n
+
+def _price(n, scale):
+    return n * scale
+
+def hidden(n, extra):
+    return n
+
+def run(n, args):
+    return _copy(n), _display(n, True), _display(n, False), _price(n, 8), _price(*args), hidden(n, 2)
+").unwrap();
+    std::fs::write(
+        root.join("test_rates.py"),
+        "from rates import _copy as copy, hidden\nassert copy(1) == hidden(1, 0)\n",
+    )
+    .unwrap();
+    assert_eq!(chosen_findings(&root, &REDUCTIONS), [] as [serde_json::Value; 0]);
 }

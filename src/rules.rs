@@ -103,6 +103,16 @@ rules! {
     WallOfText, "wall-of-text", Warn, "Text in the README, a comment or a docstring that a reader cannot scan";
     TimeInTest, "time-in-test", Error, "A test waits for real time to pass, or reads the real clock"
         => TimeInTest, "it uses the clock at", "let the code tell the test its timing: give it something to wait on that says the work is done, or a clock that the test sets";
+    ConstantArgument, "constant-argument", Off, "Every known call passes the same literal"
+        select ConstantArgument, "the calls are at", "consider keeping the constant in the function";
+    UnusedParameter, "unused-parameter", Off, "A function does not read an incoming value"
+        select UnusedParameter, "the calls are at", "remove the parameter and update callers while preserving argument side effects";
+    SingleUseAbstraction, "single-use-abstraction", Off, "A private helper wraps one expression for one caller"
+        select SingleUseAbstraction, "the call is at", "inline the expression if the name adds no meaning";
+    DeadBranch, "dead-branch", Off, "All known calls select the same arm of a condition"
+        select DeadBranch, "the calls are at", "check external callers before removing the unused arm";
+    RedundantConversion, "redundant-conversion", Off, "A collection constructor consumes a temporary sequence"
+        select RedundantConversion, "also at", "consider passing the iterable directly if iteration order and timing are safe";
     RepeatedOperation, "repeated-operation", Off, "Independent clients repeat an operation on the same type"
         select RepeatedOperation, "the other clients are at", "give the receiver one method for the shared operation";
     DataClump, "data-clump", Off, "Several parameters travel together through multiple calls"
