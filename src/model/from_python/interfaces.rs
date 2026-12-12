@@ -107,6 +107,7 @@ pub(super) fn find<'db>(
     instances: &Instances<'db>,
     below: &Bases,
     assignable: impl Fn(Type<'db>, Type<'db>) -> bool,
+    mut one: impl FnMut(&Class, ItemId),
 ) -> Vec<Finding> {
     let interfaces: HashSet<ItemId> = (classes.iter())
         .filter(|class| class.interface || class.protocol)
@@ -160,6 +161,7 @@ pub(super) fn find<'db>(
         if !model.in_scope(module) || seam(model, &uses, interface.item, module) {
             continue;
         }
+        one(interface, only);
         findings.push(Finding {
             smell: Smell::LoneInterface,
             key: model.qualified(interface.item),

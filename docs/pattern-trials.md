@@ -262,6 +262,7 @@ The other two README checks had no findings. The counts alone give no reason to 
 ### Replay a change
 
 Use Python 3.12 or later and a checkout that contains each commit and its first parent.
+The interpreter must support the Python syntax in both revisions.
 
 ```sh
 cargo build --profile quick --locked
@@ -271,8 +272,24 @@ python3 scripts/replay.py ../tinygrad --warn temporary-list 1732f1ba83d9481c2d3a
 
 Repeat `--warn` to enable more rules. Use `--binary` to compare builds and `--python` to select the project environment.
 The script extracts tracked Python files and stubs into temporary directories. It supplies a fresh configuration and disables history.
+It keeps the target names of scripts and plugins from project metadata.
 It stops on incomplete scans. Each JSON line gives the commit, parent, scan times, diagnostic counts and key changes.
 Scan times exclude Git operations. Net lines count deletions minus additions across all `.py` files, including tests.
+
+### Compare warnings with historical removals
+
+The `overlap` field compares the rules selected with `--warn` against changes in production Python files.
+It matches each primary diagnostic location to the start of a function, class or method.
+It counts each location once. It excludes secondary locations and definitions outside the changed files.
+A definition counts as removed when its name disappears across the changed files.
+Method names include the class. Moving a definition can preserve its name. Renaming one can count as a removal.
+
+- `precision` divides matching definitions by flagged definitions.
+- `recall` divides matching definitions by removed definitions.
+- `matched_lines` and `removed_lines` count source lines in the original definitions. Overlapping spans count once.
+
+An empty denominator gives `null`. These scores measure agreement with a particular edit.
+A maintainer can leave valid findings in place or remove code for reasons unrelated to the warning.
 
 ### Eight changes across four projects
 
@@ -422,3 +439,34 @@ I tested the deletion command on the same two-line application method.
 The command ran 14 selected Torch integration tests on the original copy and again on the edited copy.
 Both runs passed. The patch removed the method and one blank line. It passed `git apply --check`.
 An end-to-end test imports a candidate from a test module. Its verification fails and the command emits no patch.
+
+### Reachability and abstraction trials
+
+I replayed three commits per project. I first enabled `deletion-candidate` and `forwarding-chain` on `fa0de32`.
+I then added `unreachable-subsystem` and `collapsible-abstraction` on the new build.
+Both runs gave the same overlap counts.
+
+| Project | Flagged definitions | Removed definitions | Matches | Matched lines | Removed lines |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| pytest | 8 | 10 | 3 | 19 | 73 |
+| tinygrad | 0 | 7 | 0 | 0 | 36 |
+| Application A | 0 | 33 | 0 | 0 | 361 |
+| Application B | 0 | 19 | 0 | 0 | 100 |
+| Total | 8 | 69 | 3 | 19 | 570 |
+
+The pooled precision was 37.5%. Recall was 4.3%. All three matches were private pytest functions.
+The two new rules missed these historical removals. Many edits removed individual methods or public functions.
+
+```sh
+python3 scripts/replay.py ../pytest --warn deletion-candidate --warn forwarding-chain \
+  --warn unreachable-subsystem --warn collapsible-abstraction 491888333 40ed67888 16546b734
+python3 scripts/replay.py ../tinygrad --warn deletion-candidate --warn forwarding-chain \
+  --warn unreachable-subsystem --warn collapsible-abstraction ddec76e9 d2aab659 374f7659
+```
+
+I also compared 44 projects with history off. The sample configuration omitted package metadata.
+The first version let any launcher activate the entire repository. It reported 43 groups.
+Restricting launchers to their own package trees and protecting special names reduced this to 30 groups.
+The groups covered 1,790 definition lines. Library APIs in Pillow and Werkzeug show why these counts require review.
+The abstraction check had no matches. Its end-to-end tests cover forwarding classes, factories and a private protocol.
+All earlier diagnostics stayed the same. Keep both rules off by default.

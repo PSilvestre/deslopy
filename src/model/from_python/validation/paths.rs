@@ -1,4 +1,7 @@
-//! Private definitions that can disappear together. Count each caller once.
+//! Group definitions by their production references. Count each caller once.
+
+mod application;
+mod collapse;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,6 +20,8 @@ use crate::model::from_python::{
 #[derive(Default)]
 pub(super) struct Paths {
     definitions: HashMap<ItemId, Definition>,
+    application: application::Application,
+    collapse: collapse::Layers,
     modules: HashMap<NodeId, Finding>,
     imports: HashSet<String>,
     pub(super) uncertain_classes: HashSet<ItemId>,
@@ -96,6 +101,7 @@ impl Paths {
         resolver: &Resolver<'_, '_>,
         package: bool,
     ) {
+        self.application.module(body, origin, package);
         let mut classes = HashSet::new();
         for stmt in statements(body) {
             imports(stmt, &mut self.imports);
@@ -132,7 +138,7 @@ impl Paths {
             lines: resolver.line(TextRange::empty(stmt.end())) - start + 1,
             quote: resolver.quote(stmt),
             forwards: if top {
-                delegation::forwarder(stmt, resolver).map(|(_, _, target)| target)
+                delegation::forwarder(stmt, resolver, false).map(|(_, _, target)| target)
             } else {
                 None
             },
@@ -159,10 +165,11 @@ impl Seen {
             table.values().for_each(|v| self.entry_point(v));
         } else if let Some(path) = value.as_str() {
             self.paths.mention(path);
+            self.paths.application.entry(path);
         }
     }
 
-    pub(in crate::model::from_python) fn private_paths(
+    pub(in crate::model::from_python) fn collect_paths(
         &mut self,
         body: &[Stmt],
         resolver: &Resolver<'_, '_>,
@@ -173,13 +180,18 @@ impl Seen {
         if !self.paths_enabled() {
             return;
         }
-        let deletion = self.checks.contains(&Smell::DeletionCandidate);
-        if deletion {
+        let application = self.checks.contains(&Smell::UnreachableSubsystem);
+        let collapse = self.checks.contains(&Smell::CollapsibleAbstraction);
+        let classes = application || collapse || self.checks.contains(&Smell::DeletionCandidate);
+        if classes {
             self.paths.module(body, origin, resolver, package);
         }
         let function = |stmt: &Stmt, method: bool| {
             let f = stmt.as_function_def_stmt()?;
-            if !private(&f.name) || !plain_function(f) {
+            if ((!application || method) && !private(&f.name))
+                || !plain_function(f)
+                || super::super::definitions::dunder(&f.name)
+            {
                 return None;
             }
             if method
@@ -194,14 +206,17 @@ impl Seen {
             if let Some(id) = function(stmt, false) {
                 self.paths.record(id, stmt, origin.file, resolver, true);
             } else if let Stmt::ClassDef(c) = stmt
-                && deletion
+                && classes
                 && plain_class(c)
             {
-                if private(&c.name)
+                if (application || collapse || private(&c.name))
                     && c.body.iter().all(definitions_only)
                     && let Some(id) = resolver.defined(c.name.start())
                 {
                     self.paths.record(id, stmt, origin.file, resolver, false);
+                    if collapse {
+                        self.paths.collapse.record(id, c, resolver);
+                    }
                 }
                 for method in &c.body {
                     if let Some(id) = function(method, true) {
@@ -212,9 +227,17 @@ impl Seen {
         }
     }
 
+    pub(super) fn literal_path(&mut self, name: &str) {
+        if self.checks.contains(&Smell::UnreachableSubsystem) {
+            self.paths.application.literal(name);
+        }
+    }
+
     pub(super) fn paths_enabled(&self) -> bool {
         self.checks.contains(&Smell::DeletionCandidate)
             || self.checks.contains(&Smell::ForwardingChain)
+            || self.checks.contains(&Smell::UnreachableSubsystem)
+            || self.checks.contains(&Smell::CollapsibleAbstraction)
     }
 
     fn protected(&self, model: &Model, id: ItemId, fixed: &HashSet<ItemId>) -> bool {
@@ -240,18 +263,46 @@ impl Seen {
         if !model.complete || !self.paths_enabled() {
             return Vec::new();
         }
+        let mut hits = Vec::new();
+        let candidates = self.paths.definitions.keys().copied().filter(|&id| {
+            model.items[id.index()].parent.is_none()
+                && !below.contains_key(&id)
+                && !self.protected(model, id, fixed)
+        });
+        if self.checks.contains(&Smell::UnreachableSubsystem) {
+            hits = self.paths.subsystems(model, candidates.clone().collect(), &self.tested);
+        }
+        if self.checks.contains(&Smell::CollapsibleAbstraction) {
+            hits.extend(self.collapsible(model, &candidates.collect(), fixed));
+        }
+        if self.checks.contains(&Smell::DeletionCandidate)
+            || self.checks.contains(&Smell::ForwardingChain)
+        {
+            hits.extend(self.private_groups(model, fixed, below));
+        }
+        hits
+    }
+
+    fn private_groups(
+        &mut self,
+        model: &Model,
+        fixed: &HashSet<ItemId>,
+        below: &Bases,
+    ) -> Vec<Finding> {
         let mut modules = std::mem::take(&mut self.paths.modules);
         let mut classes = HashSet::new();
         let mut graph = Graph::default();
         modules.retain(|_, hit| {
             let name = bare(&hit.key);
-            !self.paths.imports.contains(name)
+            self.checks.contains(&Smell::DeletionCandidate)
+                && !self.paths.imports.contains(name)
                 && !self.outside_uses.contains(name)
                 && !self.paths.mentions.contains(name)
         });
         for (&id, definition) in &self.paths.definitions {
             let item = &model.items[id.index()];
-            if self.protected(model, id, fixed)
+            if !private(bare(&item.name))
+                || self.protected(model, id, fixed)
                 || item.parent.is_some_and(|p| below.contains_key(&p))
             {
                 continue;
@@ -261,6 +312,7 @@ impl Seen {
             }
             graph.definitions.insert(id, definition);
         }
+        let mut hits = Vec::new();
         let container = |id: ItemId| model.items[id.index()].parent.unwrap_or(id);
         for r in &model.references {
             let target = &model.items[r.item.index()];
@@ -279,7 +331,6 @@ impl Seen {
                 && item.parent.is_none_or(|p| !classes.contains(&p))
         });
         graph.connect(model, &classes);
-        let mut hits = Vec::new();
         for mut hit in modules.into_values() {
             let lines = model.files[hit.at.0.index()].lines;
             hit.notes.push(format!(
@@ -298,6 +349,13 @@ impl Seen {
 
 const TESTS: &str = "tests mention a name in this group. Check their coverage before removal";
 
+#[derive(Clone, Copy)]
+enum Report {
+    Deletion,
+    Subsystem,
+    Chain(ItemId),
+}
+
 #[derive(Default)]
 struct Graph<'a> {
     definitions: BTreeMap<ItemId, &'a Definition>,
@@ -308,18 +366,20 @@ struct Graph<'a> {
 impl Graph<'_> {
     /// Attribute a method's calls to the whole class when the report covers that class.
     fn connect(&mut self, model: &Model, classes: &HashSet<ItemId>) {
+        let owner = |id: ItemId| {
+            model.items[id.index()].parent.filter(|p| classes.contains(p)).unwrap_or(id)
+        };
         for r in &model.references {
-            if self.definitions.contains_key(&r.item) {
-                let caller = r.holder.map(|id| {
-                    model.items[id.index()].parent.filter(|p| classes.contains(p)).unwrap_or(id)
-                });
-                if classes.contains(&r.item) && caller == Some(r.item) {
-                    continue;
-                }
-                self.callers.entry(r.item).or_default().insert(caller);
-                if let Some(from) = caller {
-                    self.calls.entry(from).or_default().insert(r.item);
-                }
+            let target = owner(r.item);
+            let caller = r.holder.map(owner);
+            if !self.definitions.contains_key(&target)
+                || (classes.contains(&target) && caller == Some(target))
+            {
+                continue;
+            }
+            self.callers.entry(target).or_default().insert(caller);
+            if let Some(from) = caller {
+                self.calls.entry(from).or_default().insert(target);
             }
         }
     }
@@ -365,7 +425,7 @@ impl Graph<'_> {
             let group = self.exclusive(root);
             covered.extend(group.iter().copied());
             if checks.contains(&Smell::DeletionCandidate) {
-                hits.push(self.report(model, &group, None, tested));
+                hits.push(self.report(model, &group, Report::Deletion, tested));
             }
         }
         if checks.contains(&Smell::ForwardingChain) {
@@ -374,7 +434,7 @@ impl Graph<'_> {
                     continue;
                 }
                 if let Some((path, target)) = self.chain(root) {
-                    hits.push(self.report(model, &path, Some(target), tested));
+                    hits.push(self.report(model, &path, Report::Chain(target), tested));
                 }
             }
         }
@@ -394,7 +454,7 @@ impl Graph<'_> {
         &self,
         model: &Model,
         group: &[ItemId],
-        target: Option<ItemId>,
+        report: Report,
         tested: &HashSet<String>,
     ) -> Finding {
         let root = group[0];
@@ -402,25 +462,34 @@ impl Graph<'_> {
         let key = model.qualified(root);
         let lines: u32 = group.iter().map(|id| self.definitions[id].lines).sum();
         let names = group.iter().map(|&id| model.qualified(id)).collect::<Vec<_>>();
-        let (smell, message, plan) = if let Some(target) = target {
-            let end = model.qualified(target);
-            let route = names.join(" → ");
-            let callers = self.callers[&root]
-                .iter()
-                .map(|id| id.map_or_else(|| "module code".to_owned(), |id| model.qualified(id)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            (
-                Smell::ForwardingChain,
-                format!("`{key}` starts a chain of {} forwarding functions", group.len()),
-                format!("before {callers} → {route} → {end}. After {callers} → {end}"),
-            )
-        } else {
-            (
+        let (smell, message, plan) = match report {
+            Report::Chain(target) => {
+                let end = model.qualified(target);
+                let route = names.join(" → ");
+                let callers = self.callers[&root]
+                    .iter()
+                    .map(|id| id.map_or_else(|| "module code".to_owned(), |id| model.qualified(id)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (
+                    Smell::ForwardingChain,
+                    format!("`{key}` starts a chain of {} forwarding functions", group.len()),
+                    format!("before {callers} → {route} → {end}. After {callers} → {end}"),
+                )
+            }
+            Report::Subsystem => (
+                Smell::UnreachableSubsystem,
+                format!(
+                    "no known application entry point reaches the group of {} definitions that includes `{key}`",
+                    group.len()
+                ),
+                format!("review {}", names.join(", ")),
+            ),
+            Report::Deletion => (
                 Smell::DeletionCandidate,
                 format!("`{key}` has no known production caller"),
                 format!("review {}", names.join(", ")),
-            )
+            ),
         };
         let count = crate::words::counted(lines as usize, "definition line");
         let mut notes = vec![plan, format!("{count} before caller and import changes")];

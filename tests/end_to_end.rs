@@ -153,7 +153,20 @@ fn sarif_output_describes_every_lint() {
     assert_eq!(value["version"], "2.1.0");
     let driver = &value["runs"][0]["tool"]["driver"];
     assert_eq!(driver["name"], TOOL);
-    assert_eq!(driver["rules"].as_array().unwrap().len(), 48);
+    let mut documented: Vec<_> = include_str!("../README.md")
+        .lines()
+        .filter(|row| ["| error |", "| warn |", "| off |"].iter().any(|end| row.ends_with(end)))
+        .filter_map(|row| row.strip_prefix("| `")?.split_once("` | ").map(|(name, _)| name))
+        .collect();
+    let mut reported: Vec<_> = driver["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rule| rule["id"].as_str().unwrap())
+        .collect();
+    documented.sort_unstable();
+    reported.sort_unstable();
+    assert_eq!(reported, documented);
     assert_eq!(value["runs"][0]["results"], serde_json::json!([]));
 }
 

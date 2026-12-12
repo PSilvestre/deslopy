@@ -279,6 +279,9 @@ impl Seen {
         (file, module): (FileId, NodeId),
         resolver: &Resolver<'_, '_>,
     ) {
+        if self.checks.contains(&Smell::CollapsibleAbstraction) {
+            self.temporary_call(call, resolver);
+        }
         let [object, key, rest @ ..] = &call.arguments.args[..] else {
             return;
         };
@@ -427,6 +430,7 @@ impl Seen {
 
     /// A private name used by a test, by reflection or in an export list can have other callers.
     pub(super) fn outside_use(&mut self, name: &str) {
+        self.literal_path(name);
         if self.paths_enabled() && name.contains('_') && name.contains('.') {
             self.paths.mention(name);
         }

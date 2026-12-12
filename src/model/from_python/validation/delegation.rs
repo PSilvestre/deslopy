@@ -55,7 +55,7 @@ impl Seen {
             if matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_)) {
                 continue;
             }
-            let Some((function, id, target)) = forwarder(stmt, resolver) else {
+            let Some((function, id, target)) = forwarder(stmt, resolver, false) else {
                 layer = false;
                 continue;
             };
@@ -98,6 +98,7 @@ impl Seen {
 pub(super) fn forwarder<'a>(
     stmt: &'a Stmt,
     resolver: &Resolver<'_, '_>,
+    method: bool,
 ) -> Option<(&'a StmtFunctionDef, ItemId, ItemId)> {
     let f = stmt.as_function_def_stmt()?;
     let [Stmt::Return(ret)] = body_without_leading_docstring(&f.body) else { return None };
@@ -106,14 +107,16 @@ pub(super) fn forwarder<'a>(
     if f.is_async
         || !f.decorator_list.is_empty()
         || !call.arguments.keywords.is_empty()
-        || params.len() != call.arguments.args.len()
+        || params.len() != call.arguments.args.len() + usize::from(method)
         || !params.kwonlyargs.is_empty()
         || params.vararg.is_some()
         || params.kwarg.is_some()
     {
         return None;
     }
-    for (param, arg) in params.iter_non_variadic_params().zip(&call.arguments.args) {
+    for (param, arg) in
+        params.iter_non_variadic_params().skip(usize::from(method)).zip(&call.arguments.args)
+    {
         if param.default.is_some()
             || param.parameter.name.as_str() != arg.as_name_expr()?.id.as_str()
         {

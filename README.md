@@ -62,15 +62,19 @@ deslopy: 7 errors, 2 warnings, well done!
 
 ## Simplification experiments
 
-Enable the [two project checks](docs/lints.md#deletion-candidate) in `pyproject.toml`.
+Enable the [experimental project checks](docs/lints.md#unreachable-subsystem) in `pyproject.toml`.
 
 ```toml
 [tool.deslopy.lints]
+unreachable-subsystem = "warn"
+collapsible-abstraction = "warn"
 deletion-candidate = "warn"
 forwarding-chain = "warn"
 ```
 
-Run `deslopy --full` to see the groups, callers and estimated lines. Review each group before changing any code.
+Run `deslopy --full` to review the groups and callers. Set a rule to `"error"` to fail the check.
+Use `unreachable-subsystem` only in applications where you know the entry points.
+It can flag a library API that another project calls.
 
 The experimental `fix` command tests changes in temporary copies and prints a patch.
 It leaves the checkout unchanged. By default, it tries [redundant conversions](docs/lints.md#redundant-conversion).
@@ -212,6 +216,8 @@ Coding agents, in `AGENTS.md`:
 | `unnecessary-factory` | A private function passes its arguments directly to one constructor. | warn |
 | `duplicate-policy` | Functions in separate modules repeat the same decision. | warn |
 | `redundant-conversion` | A list or tuple constructor repeats a conversion. | warn |
+| `unreachable-subsystem` | No known application entry point reaches a group of related definitions. | off |
+| `collapsible-abstraction` | One client can bypass a forwarding class or a factory and its private interface. | off |
 | `deletion-candidate` | A private function, method, class or module has no known production use. | off |
 | `forwarding-chain` | At least two private functions pass the same arguments to the next layer. | off |
 | `constant-argument` | At least two calls pass the same literal to a parameter. | off |

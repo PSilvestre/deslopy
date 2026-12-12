@@ -384,3 +384,223 @@ fn deletion_requires_a_candidate_and_an_unchanged_result() {
     assert_eq!(output.code, Some(0));
     assert_eq!(output.stdout, "");
 }
+
+const STRUCTURE: [&str; 2] = ["unreachable-subsystem", "collapsible-abstraction"];
+
+#[test]
+fn application_roots_keep_live_paths_and_group_public_cycles_across_files() {
+    let root = project("clean", None, "app-roots");
+    let app = root.join("app");
+    fs::create_dir(&app).unwrap();
+    fs::write(app.join("__init__.py"), "from .core import exported\n").unwrap();
+    fs::write(
+        app.join("core.py"),
+        r#"
+from .old import partner
+
+def main(): return active()
+def active(): return shared()
+def shared(): return 1
+
+def retired(): return partner() + shared()
+
+def exported(): return _read()
+def _read(): return 3
+def plugin(): return prepare()
+def prepare(): return 4
+def dynamic(): return work()
+def work(): return 5
+callback = "app.core.dynamic"
+"#,
+    )
+    .unwrap();
+    fs::write(app.join("old.py"), "from .core import retired\n\ndef partner(): return retired()\n")
+        .unwrap();
+    fs::write(root.join("test_old.py"), "from app.core import retired\n").unwrap();
+    fs::write(root.join("unrelated.py"), "def api(): return support()\ndef support(): return 1\n")
+        .unwrap();
+    choose_rules(&root, &STRUCTURE);
+    assert_eq!(chosen_findings(&root, &STRUCTURE), [] as [serde_json::Value; 0]);
+    fs::write(
+        root.join("pyproject.toml"),
+        r#"
+[project.scripts]
+start = "app.core:main"
+[project.entry-points.plugins]
+load = "app.core:plugin"
+[tool.deslopy.lints]
+unreachable-subsystem = "error"
+"#,
+    )
+    .unwrap();
+    let hits = chosen_findings(&root, &STRUCTURE);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["level"], "error");
+    let notes = hits[0]["notes"].to_string();
+    assert!(notes.contains("app.core.retired") && notes.contains("app.old.partner"));
+    assert!(notes.contains("tests mention") && !notes.contains("shared"), "{notes}");
+}
+
+#[test]
+fn analysis_counts_class_members_once_and_respects_a_guarded_launcher() {
+    let root = project("clean", None, "app-guard");
+    fs::write(
+        root.join("service.py"),
+        r#"
+class Active:
+    def run(self): return live()
+def live(): return 1
+
+class Old:
+    def run(self): return _detail()
+def _detail(): return 2
+
+if __name__ == "__main__":
+    Active().run()
+"#,
+    )
+    .unwrap();
+    assert_eq!(chosen_findings(&root, &STRUCTURE), [] as [serde_json::Value; 0]);
+    choose_rules(&root, &STRUCTURE);
+    let hits = chosen_findings(&root, &STRUCTURE);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["key"], "service.Old");
+    assert!(hits[0]["notes"].to_string().contains("3 definition lines"));
+    fs::write(root.join("broken.py"), "if :").unwrap();
+    assert_eq!(chosen_findings(&root, &STRUCTURE), [] as [serde_json::Value; 0]);
+}
+
+#[test]
+fn single_client_forwarders_include_the_factory_and_exclude_state_and_multiple_users() {
+    let root = project("clean", None, "one-client");
+    fs::write(
+        root.join("service.py"),
+        r"
+def send(x): return x + 1
+class Direct:
+    def call(self, value): return send(value)
+class Adapter:
+    def apply(self, value): return send(value)
+def _make(): return Adapter()
+def run(x): return _make().apply(x), Direct().call(x)
+
+class Stateful:
+    def __init__(self): self.count = 0
+    def invoke(self, x): return send(x)
+
+class Shared:
+    def forward(self, x): return send(x)
+
+class Changes:
+    def change(self, x): return send(x + 1)
+
+def first(x): return Shared().forward(x), Stateful().invoke(x)
+def second(x): return Shared().forward(x), Changes().change(x)
+",
+    )
+    .unwrap();
+    assert_eq!(chosen_findings(&root, &STRUCTURE), [] as [serde_json::Value; 0]);
+    choose_rules(&root, &STRUCTURE);
+    let hits = chosen_findings(&root, &STRUCTURE);
+    assert_eq!(hits.len(), 2, "{hits:?}");
+    let hit = hits.iter().find(|d| d["key"] == "service.Adapter").unwrap();
+    assert_eq!(hit["level"], "warning");
+    assert!(
+        hit["notes"]
+            .to_string()
+            .contains("service.run → service._make → service.Adapter.apply → service.send")
+    );
+    assert!(hits.iter().any(|d| d["key"] == "service.Direct"));
+}
+
+#[test]
+fn a_factory_and_its_private_protocol_need_a_single_client_and_implementation() {
+    let root = project("clean", None, "factory-contract");
+    let source = r"
+from typing import Protocol
+
+class _Store(Protocol):
+    def read(self) -> int: ...
+
+class Disk:
+    def read(self) -> int: return 1
+
+def _open() -> _Store:
+    return Disk()
+
+def fetch(): return _open().read()
+";
+    choose_rules(&root, &STRUCTURE);
+    fs::write(root.join("service.py"), source).unwrap();
+    let hits = chosen_findings(&root, &STRUCTURE);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["key"], "service._open");
+    assert!(hits[0]["notes"].to_string().contains("service._Store"));
+    for extra in [
+        "def other(): return _open().read()",
+        "class Memory:\n    def read(self) -> int: return 2\nvalue = Memory()",
+    ] {
+        fs::write(root.join("service.py"), format!("{source}\n{extra}\n")).unwrap();
+        assert_eq!(chosen_findings(&root, &STRUCTURE), [] as [serde_json::Value; 0]);
+    }
+}
+
+#[test]
+fn replay_counts_deleted_definitions_and_ignores_moves_and_tests() {
+    let root = project("clean", None, "replay-score");
+    super::git(&root, &["init", "-q"]);
+    let commit = |name| {
+        super::git(&root, &["add", "-A"]);
+        super::git(&root, &["commit", "-qm", name]);
+    };
+    fs::write(root.join("pyproject.toml"), "[project.scripts]\nstart = 'app:main'\n").unwrap();
+    fs::write(root.join("app.py"), "def main(): return 1\ndef old(): return _leaf()\ndef _leaf(): return 2\ndef _move(): return 3\n").unwrap();
+    fs::write(root.join("test_app.py"), "def test_old(): pass\n").unwrap();
+    commit("before");
+    fs::write(root.join("app.py"), "def main(): return 1\n").unwrap();
+    fs::write(root.join("other.py"), "def _move(): return 3\n").unwrap();
+    fs::remove_file(root.join("test_app.py")).unwrap();
+    commit("after");
+
+    let result = super::command("python3", &root)
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/replay.py"))
+        .args([
+            ".",
+            "--binary",
+            super::PROGRAM,
+            "--warn",
+            "deletion-candidate",
+            "--warn",
+            STRUCTURE[0],
+            "HEAD",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let score = &report["overlap"];
+    assert_eq!(score["predicted"], 2);
+    assert_eq!(score["removed"], 2);
+    assert_eq!(score["matched_lines"], 1);
+    assert_eq!(score["precision"], 0.5);
+    assert_eq!(score["recall"], 0.5);
+}
+
+#[test]
+fn a_package_script_only_enables_its_own_package_and_children() {
+    let root = project("clean", None, "launch-package");
+    let app = root.join("cli");
+    fs::create_dir(&app).unwrap();
+    fs::write(app.join("__init__.py"), "def main(): return 1\n").unwrap();
+    let source = "def old(): return helper()\ndef helper(): return 2\n";
+    fs::write(app.join("archive.py"), source).unwrap();
+    fs::write(root.join("external.py"), source).unwrap();
+    fs::write(
+        root.join("pyproject.toml"),
+        "[project.scripts]\nstart = 'cli:main'\n[tool.deslopy.lints]\nunreachable-subsystem = 'warn'\n",
+    )
+    .unwrap();
+    let hits = chosen_findings(&root, &STRUCTURE);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["file"], "cli/archive.py");
+}

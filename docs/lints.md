@@ -488,6 +488,51 @@ The experimental `deslopy fix --verify "python3 -m pytest"` command prints a pat
 It skips overlapping edits, ambiguous lines and edits that would remove comments.
 It reads UTF-8 source and uses the local Python parser. Use a Python version that supports the project's syntax.
 
+## unreachable-subsystem
+
+This experimental check defaults to off. It needs a complete scan.
+Use it for applications where the project contains all production callers.
+A library with a command-line tool can have public callers that deslopy cannot see.
+
+The check starts with script and plugin targets in project metadata, `__main__.py` and top-level `if __name__ == "__main__"` guards.
+A launcher selects its package and subpackages. A standalone script selects other standalone modules.
+Without a known entry point, the check stays silent.
+
+The check follows production references between plain module functions and classes. A reference to a member reaches the whole class.
+Module code, callbacks, package exports and references from excluded definitions keep their targets live.
+The check also protects literal module and definition names. Computed names can hide uses.
+
+It groups remaining definitions that reference each other, including cycles and paths across files.
+Each group has at least two definitions and at least one public name.
+The line count covers each definition once. A note identifies names that also occur in tests.
+
+```text
+main → current → shared
+                  ↑
+       old → helper
+```
+
+The report groups `old` and `helper`. The path from `main` keeps `shared` out of the group.
+
+## collapsible-abstraction
+
+This experimental check defaults to off. It needs a complete scan.
+It looks for two ways a single client can call the target directly.
+
+- A client creates a temporary object and calls its only method once.
+  The class has no state, bases or decorators. The method forwards the arguments in order.
+  A private factory can sit between the client and the constructor.
+- A private factory has the only reference to a private interface.
+  The factory forwards its arguments to the only implementation. It has one client.
+
+```text
+Before   run → _make → Adapter.send → deliver
+After    run → deliver
+```
+
+Check parameter names, external users and contracts before removing a layer.
+Both checks produce ordinary diagnostics. Neither check generates edits.
+
 ## deletion-candidate
 
 This experimental check defaults to off. It needs a complete scan.

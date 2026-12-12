@@ -110,7 +110,7 @@ pub(crate) fn build(
         model
             .findings
             .extend(field_checks.iter().flat_map(|check| check(body, &resolver, &origin)));
-        found.seen.private_paths(body, &resolver, &origin, &functions, package);
+        found.seen.collect_paths(body, &resolver, &origin, &functions, package);
         found.seen.delegates(body, &resolver, &origin, &model, package);
         references::read(&mut found, module, &resolver, body);
     }
@@ -127,7 +127,6 @@ pub(crate) fn build(
         found.seen.test_uses(body, &resolver);
         model.findings.extend(clocks::find(&semantic, &project, body, &origin));
     }
-    model.findings.extend(found.seen.settle(&model, &found.classes, &subclasses));
     model.findings.extend(found.switches.settle(&model, &subclasses));
     model.findings.extend(found.overrides.settle(&model, &subclasses));
     model.findings.extend(hierarchies::find(&found.classes, &model, &subclasses));
@@ -135,10 +134,17 @@ pub(crate) fn build(
         let semantic = db.semantic(file);
         let environment = semantic.program_environment();
         let assignable = |ty: Type<'_>, to| ty.is_assignable_to(semantic.db(), &environment, to);
-        let interfaces =
-            interfaces::find(&found.classes, &model, &found.instances, &subclasses, assignable);
+        let interfaces = interfaces::find(
+            &found.classes,
+            &model,
+            &found.instances,
+            &subclasses,
+            assignable,
+            |interface, implementation| found.seen.one_implementation(interface, implementation),
+        );
         model.findings.extend(interfaces);
     }
+    model.findings.extend(found.seen.settle(&model, &found.classes, &subclasses));
     let mut syntax = Syntax::new(inherit::overriding(&model));
     for &(file, id, node) in &sources {
         let origin = Origin { name: model.tree.display(node), node, file: id };
