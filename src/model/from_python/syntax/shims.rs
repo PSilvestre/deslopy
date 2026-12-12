@@ -30,6 +30,8 @@ fn says(comment: &str) -> Option<&'static str> {
         "compat",
         "legacy api",
         "for legacy",
+        "for callers",
+        "legacy callers",
         "for old ",
         "for older ",
         "alias",

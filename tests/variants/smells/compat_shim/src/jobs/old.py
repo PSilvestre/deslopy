@@ -67,5 +67,5 @@ def active():
     return True
 
 
-# Keep this legacy alias for old callers.
+# Keep the legacy path only for callers that supply a file.
 open_jobs = read_jobs
