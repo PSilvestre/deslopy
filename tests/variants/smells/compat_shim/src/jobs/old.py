@@ -41,3 +41,31 @@ read_pool = open_pool
 
 # Shims for old scripts.
 get_jobs = read_jobs
+
+
+def decode(data):
+    """Read a legacy archive format."""
+    return data.split()
+
+
+def bridge(stream):
+    """A shim over a binary stream."""
+    return stream
+
+
+def describe(deprecated=False):
+    """Format a field.
+
+    Args:
+        deprecated: Include deprecated keys.
+    """
+    return str(deprecated)
+
+
+def active():
+    # This API is not deprecated.
+    return True
+
+
+# Keep this legacy alias for old callers.
+open_jobs = read_jobs

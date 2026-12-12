@@ -646,6 +646,7 @@ fn code_kept_for_old_callers_is_a_compat_shim() {
         variant_keys("smells", Some("compat_shim")),
         [
             "compat-shim jobs.old.get_jobs",
+            "compat-shim jobs.old.open_jobs",
             "compat-shim jobs.old.open_pool",
             "compat-shim jobs.old.read_jobs",
             "compat-shim jobs.old.read_pool"
@@ -667,6 +668,7 @@ fn a_parameter_that_lets_in_none_that_no_call_passes_is_over_validation() {
             "lone-interface jobs.sink.Sink",
             "over-validation jobs.checks.scale: isinstance(size, int)",
             "over-validation jobs.cleanup.use: size is not None",
+            "over-validation jobs.public.Service._save(count)",
             "over-validation jobs.results.first(return)",
             "over-validation jobs.results.tag(return)",
             "over-validation jobs.results.tag(value)",

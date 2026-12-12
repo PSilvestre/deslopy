@@ -26,7 +26,23 @@ const SAYS: [&str; 6] =
 /// it, a word in capitals and small letters.
 fn says(comment: &str) -> Option<&'static str> {
     let lower = comment.to_ascii_lowercase().replace('-', " ");
+    let compatibility = [
+        "compat",
+        "legacy api",
+        "for legacy",
+        "for old ",
+        "for older ",
+        "alias",
+        "retained",
+        "will be removed",
+        "for removal",
+    ]
+    .iter()
+    .any(|clue| lower.contains(clue));
     SAYS.into_iter().find(|says| {
+        if matches!(*says, "legacy" | "shim" | "shims") && !compatibility {
+            return false;
+        }
         lower.match_indices(says).any(|(at, _)| {
             let identifier = |c: char| c.is_alphanumeric() || c == '_';
             // The stem covers "compat", "compatible" and "compatibility".
@@ -40,7 +56,8 @@ fn says(comment: &str) -> Option<&'static str> {
             let named = after.split_whitespace().next().is_some_and(|next| {
                 next.starts_with(char::is_uppercase) && next.contains(char::is_lowercase)
             });
-            let other = owned || (named && word.ends_with(char::is_alphanumeric));
+            let negated = before.is_some_and(|word| word.eq_ignore_ascii_case("not"));
+            let other = negated || owned || (named && word.ends_with(char::is_alphanumeric));
             !(joined || other)
         })
     })
@@ -66,6 +83,8 @@ pub(super) fn find(
         let text = comment.text.trim_start();
         let indent = comment.text.len() - text.len();
         if text.starts_with(":param ")
+            || text.starts_with("deprecated:")
+            || text.starts_with("shim:")
             || text.starts_with(".. versionchanged::")
             || text.starts_with(".. versionadded::")
         {

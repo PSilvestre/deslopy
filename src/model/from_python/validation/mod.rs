@@ -87,6 +87,8 @@ pub(super) struct Seen {
     unknown: HashSet<String>,
     /// What packages import in their `__init__`: their interface, which code outside the project calls.
     exported: HashSet<ItemId>,
+    /// Explicit exports of a module through a literal `__all__`.
+    public: HashSet<ItemId>,
     probes: Vec<Probe>,
     checks: Vec<Check>,
 }
@@ -403,8 +405,9 @@ impl Seen {
         self.checks.push(Check { holder, answer, subject, module, at, written, quote });
     }
 
-    pub(super) fn export(&mut self, items: Vec<ItemId>) {
-        self.exported.extend(items);
+    pub(super) fn export(&mut self, items: impl IntoIterator<Item = ItemId>, package: bool) {
+        let exports = if package { &mut self.exported } else { &mut self.public };
+        exports.extend(items);
     }
 
     /// Notes `expr`, which ty resolves to no item: a method called on what ty does not know may be the project's.
@@ -492,7 +495,7 @@ impl Seen {
             let named = |parameter: &Parameter| check.subject.as_deref() == Some(&parameter.name);
             signature.is_some_and(|signature| signature.optional.iter().any(named))
         };
-        let exported = |item: ItemId| self.exported(model, item);
+        let exported = |item: ItemId| self.exported(model, item) || self.public_api(model, item);
         let mut by_key: BTreeMap<(String, &str), Vec<&Check>> = BTreeMap::new();
         let reported = self.checks.iter().filter(|check| !check.holder.is_some_and(exported));
         for check in reported.filter(|check| !honest(check)) {
@@ -585,6 +588,14 @@ impl Seen {
         self.exported.contains(&item) || parent.is_some_and(|class| self.exported.contains(&class))
     }
 
+    fn public_api(&self, model: &Model, item: ItemId) -> bool {
+        let definition = &model.items[item.index()];
+        let name = bare(&definition.name);
+        self.public.contains(&item)
+            || ((!name.starts_with('_') || super::definitions::dunder(name))
+                && definition.parent.is_some_and(|class| self.public.contains(&class)))
+    }
+
     /// The findings of each function's signature: a parameter that lets in `None` that no call
     /// passes, a literal flag, a result that is never `None`, and a pass-through.
     fn parameters(&self, model: &Model, kinds: &Kinds, below: &Bases) -> Vec<Finding> {
@@ -668,6 +679,9 @@ impl Seen {
             }
             for (flag, default) in &signature.flags {
                 findings.extend(literal_flag(&qualified, signature, (flag, *default), seen));
+            }
+            if self.public_api(model, function) {
+                continue;
             }
             for optional in &signature.optional {
                 findings.extend(over_validation(&qualified, signature, optional, seen));

@@ -164,13 +164,13 @@ Test code counts.
 
 ## compat-shim
 
-Code kept for old callers:
+This check finds code kept for old callers. It looks for these signals.
 
-- a comment says deprecated, legacy, shim or backward compatibility;
-- it warns with `DeprecationWarning`;
-- or `@deprecated` marks it.
+- A comment marks a deprecation or says the code keeps backward compatibility.
+- A comment mentions a legacy API or connects a shim to old callers, an alias, or planned removal.
+- The code emits a deprecation warning or uses `@deprecated`.
 
-It reads comments, so it can be wrong: "legacy" can be another project's word. Allow those.
+A mention of a legacy format or a wrapper alone does not qualify. Review comments before removing code.
 
 ## over-validation
 
@@ -192,6 +192,8 @@ What it misses:
   method of the same name can stand in for.
 - It does not report a package's interface, which is what its `__init__` imports. Callers
   outside the project can pass None to it.
+- It also skips signature and type checks for public APIs in a literal module `__all__`.
+  This includes imported aliases and public methods of exported classes.
 - It does not read `hasattr` on a `Protocol`, on a class with `__getattr__`, or on a class with a
   base outside the project.
 - An import guard is reported when all that it imports comes from distributions that

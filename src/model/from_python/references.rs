@@ -107,13 +107,14 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'a, '_, '_> {
             self.found.switches.matched(switch, self.function(), place, self.resolver);
         }
         let holder = match stmt {
-            Stmt::ImportFrom(import) if self.module.package => {
-                self.found.seen.export(self.resolver.imported(import));
+            Stmt::ImportFrom(import) if self.module.package || self.holder.is_none() => {
+                let package = self.module.package;
+                self.found.seen.export(self.resolver.imported(import, package), package);
                 return;
             }
             Stmt::Import(_) | Stmt::ImportFrom(_) => return,
             Stmt::ClassDef(class) => {
-                let item = self.resolver.defined(class.name.start());
+                let item = self.definition(&class.name);
                 if let Some(item) = item {
                     self.found.classes.push(Class::new(class, item, self.module.id, self.resolver));
                     self.found.overrides.class(class, item, self.module.id, self.resolver);
@@ -121,7 +122,7 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'a, '_, '_> {
                 item
             }
             Stmt::FunctionDef(function) => {
-                let item = self.resolver.defined(function.name.start());
+                let item = self.definition(&function.name);
                 if let Some(item) = item {
                     if let Some(candidate) =
                         wrappers::candidate(function, item, self.module.items, self.resolver)
@@ -207,6 +208,14 @@ impl<'a> SourceOrderVisitor<'a> for Walk<'a, '_, '_> {
 }
 
 impl<'a> Walk<'a, '_, '_> {
+    fn definition(&mut self, name: &ruff_python_ast::Identifier) -> Option<ItemId> {
+        let item = self.resolver.defined(name.start())?;
+        if self.holder.is_none() && self.resolver.public(name) {
+            self.found.seen.export([item], false);
+        }
+        Some(item)
+    }
+
     /// The receiver of the code in `stmt`, whose item is `holder`. In a
     /// method, ty's type of `self` is one of its class's instances.
     fn receiver_in(&mut self, stmt: &'a Stmt, holder: Option<ItemId>) -> Option<(&'a str, ItemId)> {
