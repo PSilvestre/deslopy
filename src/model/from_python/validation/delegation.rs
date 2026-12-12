@@ -5,9 +5,7 @@ use ruff_python_ast::{CmpOp, Expr, Number, Stmt, StmtFunctionDef};
 use ruff_text_size::Ranged;
 use ty_python_semantic::types::Type;
 
-use super::{
-    Call, Finding, HashMap, HashSet, ItemId, ItemKind, Model, Resolver, Seen, Signature, Smell,
-};
+use super::{Call, Finding, HashMap, HashSet, ItemId, ItemKind, Model, Resolver, Seen, Smell};
 use crate::model::from_python::Origin;
 
 impl Seen {
@@ -151,29 +149,4 @@ pub(super) fn selector(function: &StmtFunctionDef) -> Option<(&str, String)> {
         return None;
     }
     Some((test.first_operand().as_name_expr()?.id.as_str(), literal(test.second_operand())?))
-}
-
-impl Signature {
-    pub(super) fn single_choice(&self, qualified: &str, seen: &[&Call]) -> Option<Finding> {
-        if let Some((parameter, value)) = &self.selector
-            && seen.len() >= 2
-            && seen
-                .iter()
-                .all(|call| call.passes(parameter).and_then(|a| a.choice.as_ref()) == Some(value))
-        {
-            let message = format!(
-                "all {} calls to `{qualified}` select `{} = {value}`",
-                seen.len(),
-                parameter.name
-            );
-            return Some(self.finding(
-                Smell::SpeculativeGenerality,
-                qualified,
-                parameter,
-                message,
-                seen.iter().map(|call| call.site).collect(),
-            ));
-        }
-        None
-    }
 }

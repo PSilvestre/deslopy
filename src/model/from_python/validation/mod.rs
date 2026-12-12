@@ -88,20 +88,19 @@ struct Probe {
 struct Signature {
     file: FileId,
     module: NodeId,
-    /// The parameters that let in `None`.
-    optional: Vec<Parameter>,
-    /// The parameters that the body branches on, with their default.
-    flags: Vec<(Parameter, bool)>,
-    selector: Option<(Parameter, String)>,
-    /// Each parameter but `*args` and `**kwargs`, and its place among the positional ones.
-    names: Vec<(String, Option<usize>)>,
-    /// The parameters that the body only hands on, each with the call it is handed to.
-    handed: Vec<(Parameter, (TextSize, Slot))>,
-    /// Its result, named `return`, if it lets in `None` and no `return` gives it, with how many
-    /// `return`s there are.
+    params: Vec<Parameter>,
     result: Option<(Parameter, usize)>,
     private_result: Option<Parameter>,
-    consumed: HashSet<String>,
+}
+
+impl Signature {
+    fn parameter(&self, name: &str) -> Option<&Parameter> {
+        self.params.iter().find(|p| p.name == name)
+    }
+
+    fn handed(&self) -> impl Iterator<Item = (&Parameter, &(TextSize, Slot))> {
+        self.params.iter().filter_map(|p| Some((p, p.handoff.as_ref()?)))
+    }
 }
 
 /// Where a call passes a value: at a place among its positional arguments, or by name.
@@ -110,7 +109,13 @@ enum Slot {
     Named(String),
 }
 
+#[derive(Default)]
 struct Parameter {
+    optional: bool,
+    flag: Option<bool>,
+    selector: Option<String>,
+    handoff: Option<(TextSize, Slot)>,
+    consumed: bool,
     name: String,
     /// Its place among the positional parameters, if it is one.
     at: Option<usize>,
@@ -164,67 +169,7 @@ impl Seen {
         if self.checks.contains(&Smell::RepeatedOperation) {
             self.clients.read(function, item, file, resolver);
         }
-        let parameters = &function.parameters;
-        let positional = parameters.posonlyargs.len() + parameters.args.len();
-        let clumps = self.checks.contains(&Smell::DataClump);
-        let (mut passed, used) = handed_on(function, clumps.then_some(resolver));
-        let branches = branched(function);
-        let mut optional = Vec::new();
-        let mut flags = Vec::new();
-        let choice = self
-            .checks
-            .contains(&Smell::SpeculativeGenerality)
-            .then(|| delegation::selector(function))
-            .flatten();
-        let mut selector = None;
-        let mut names = Vec::new();
-        let mut handed = Vec::new();
-        // Only data clumps count the first parameter after the receiver.
-        let mut skip = usize::from(!clumps);
-        for (index, param) in parameters.iter_non_variadic_params().enumerate() {
-            let name = param.parameter.name.as_str();
-            let at = (index < positional).then_some(index);
-            let describe = || Parameter {
-                name: name.to_owned(),
-                at,
-                line: resolver.line(param),
-                quote: resolver.quote(param),
-            };
-            names.push((name.to_owned(), at));
-            if let Some((subject, value)) = &choice
-                && name == *subject
-            {
-                selector = Some((describe(), value.clone()));
-            }
-            if param.default.as_deref().is_some_and(Expr::is_none_literal_expr)
-                || param
-                    .parameter
-                    .annotation
-                    .as_deref()
-                    .is_some_and(|ty| resolver.optional_annotation(ty))
-            {
-                optional.push(describe());
-            }
-            if branches.contains(name)
-                && let Some(default) =
-                    param.default.as_deref().and_then(Expr::as_boolean_literal_expr)
-            {
-                flags.push((describe(), default.value));
-            }
-            if index == 0 && matches!(name, "self" | "cls") {
-                skip += 1;
-            }
-            if index >= skip
-                && let Some(slot) = passed.remove(name)
-            {
-                handed.push((describe(), slot));
-            }
-        }
-        let consumed = used
-            .into_iter()
-            .filter(|(_, read)| clumps && *read)
-            .map(|(name, _)| name.to_owned())
-            .collect();
+        let params = Uses::parameters(function, resolver, &self.checks);
         let annotation = function.returns.as_deref().filter(|ty| resolver.optional_annotation(ty));
         let private = self.checks.contains(&Smell::UnusedReturn)
             && function.name.starts_with('_')
@@ -234,33 +179,15 @@ impl Seen {
         let returns = (private || annotation.is_some())
             .then(|| resolver.non_none_returns(function))
             .flatten();
-        let result = annotation.zip(returns).map(|(ty, count)| {
-            let parameter = Parameter {
-                name: "return".to_owned(),
-                at: None,
-                line: resolver.line(ty),
-                quote: resolver.quote(ty),
-            };
-            (parameter, count)
-        });
-        let private_result = (private && returns.is_some()).then(|| Parameter {
+        let result_at = |at: &dyn Ranged| Parameter {
             name: "return".to_owned(),
-            at: None,
-            line: resolver.line(&function.name),
-            quote: resolver.quote(&function.name),
-        });
-        let signature = Signature {
-            file,
-            module,
-            optional,
-            flags,
-            selector,
-            names,
-            handed,
-            result,
-            private_result,
-            consumed,
+            line: resolver.line(at.range()),
+            quote: resolver.quote(at.range()),
+            ..Parameter::default()
         };
+        let result = annotation.zip(returns).map(|(ty, count)| (result_at(ty), count));
+        let private_result = (private && returns.is_some()).then(|| result_at(&function.name));
+        let signature = Signature { file, module, params, result, private_result };
         self.signatures.insert(item, signature);
     }
 
@@ -309,8 +236,6 @@ impl Seen {
         });
     }
 
-    /// Notes `call` if it is `hasattr(x, "a")` or `getattr(x, "a", default)`,
-    /// and `class` finds the class of the project that `x` is or is of.
     /// An annotation or a write in a later method does not establish a field on every instance.
     pub(super) fn initialized(&mut self, body: &[Stmt], resolver: &Resolver<'_, '_>) {
         for stmt in body {
@@ -543,17 +468,15 @@ impl Seen {
             }
             let Some(name) = check.subject.as_deref() else { return false };
             let Some(signature) = self.signatures.get(&id) else { return false };
-            let Some((_, at)) = signature.names.iter().find(|(p, _)| p == name) else {
-                return false;
-            };
-            if fixed.contains(&id) || signature.optional.iter().any(|p| p.name == name) {
+            let Some(param) = signature.parameter(name) else { return false };
+            if fixed.contains(&id) || param.optional {
                 return true;
             }
             let Some(seen) = calls.get(&id) else {
                 let name = bare(&model.items[id.index()].name);
                 return !name.starts_with('_') || super::definitions::dunder(name);
             };
-            seen.iter().any(|call| call.argument(name, *at).is_some_and(|arg| arg.none))
+            seen.iter().any(|call| call.passes(param).is_some_and(|arg| arg.none))
         };
         let mut by_key: BTreeMap<(String, &str), Vec<&Check>> = BTreeMap::new();
         for check in self.decisions.iter().filter(|check| !boundary(check)) {
@@ -739,49 +662,10 @@ impl Seen {
             if fixed.contains(&function) || self.exported(model, function) {
                 continue;
             }
-            let qualified = model.qualified(function);
-            if let Some(result) = &signature.private_result
-                && model.complete
-                && !self.outside_uses.contains(bare(&item.name))
-                && seen.iter().all(|call| call.discarded)
-            {
-                let message = format!(
-                    "all {} of `{qualified}` discard its return value",
-                    counted(seen.len(), "known call")
-                );
-                findings.push(signature.finding(
-                    Smell::UnusedReturn,
-                    &qualified,
-                    result,
-                    message,
-                    seen.iter().map(|call| call.site).collect(),
-                ));
-            }
-            for (flag, default) in &signature.flags {
-                findings.extend(literal_flag(&qualified, signature, (flag, *default), seen));
-            }
-            if !model.complete || self.public_api(model, function) {
-                continue;
-            }
-            findings.extend(signature.single_choice(&qualified, seen));
-            for optional in &signature.optional {
-                findings.extend(over_validation(&qualified, signature, optional, seen));
-            }
-            if let Some((result, returns)) = &signature.result {
-                let (returns, give) =
-                    (counted(*returns, "return"), agreeing(*returns, "gives", "give"));
-                let message = format!(
-                    "`{qualified}` lets its result be None, but its {returns} never {give} None"
-                );
-                let also = seen.iter().map(|call| call.site).collect();
-                findings.push(signature.finding(
-                    Smell::OverValidation,
-                    &qualified,
-                    result,
-                    message,
-                    also,
-                ));
-            }
+            let internal = model.complete && !self.public_api(model, function);
+            let tracked = model.complete && !self.outside_uses.contains(bare(&item.name));
+            let calls = Calls { name: &model.qualified(function), signature, seen };
+            findings.extend(calls.findings(internal, tracked));
         }
         findings.extend(self.decided(model, &calls, &fixed));
         findings.extend(self.pass_throughs(model, &fixed, callee));
@@ -809,7 +693,7 @@ impl Seen {
             {
                 continue;
             }
-            'handed: for (parameter, (start, slot)) in &signature.handed {
+            'handed: for (parameter, (start, slot)) in signature.handed() {
                 let Some(made) = calls.get(&(signature.file, *start)) else { continue };
                 let mut to = Vec::new();
                 for call in made {
@@ -819,12 +703,13 @@ impl Seen {
                     else {
                         continue 'handed;
                     };
-                    let name = (other.names.iter()).find(|(name, at)| match slot {
-                        Slot::At(at_call) => *at == Some(at_call + usize::from(call.bound)),
-                        Slot::Named(named) => name == named,
-                    });
-                    let Some((name, _)) = name else { continue 'handed };
-                    to.push(((target, name.as_str()), call.site, call.start));
+                    let Some(param) = other.params.iter().find(|p| match slot {
+                        Slot::At(at) => p.at == Some(at + usize::from(call.bound)),
+                        Slot::Named(name) => p.name == *name,
+                    }) else {
+                        continue 'handed;
+                    };
+                    to.push(((target, param.name.as_str()), call.site, call.start));
                 }
                 legs.insert((function, parameter.name.as_str()), to);
             }
@@ -838,10 +723,10 @@ impl Seen {
             findings = clumps(&legs, model, &self.signatures, fixed);
             // The pass-through rule leaves out the first parameter the function works on.
             legs.retain(|&(function, name), _| {
-                let names = &self.signatures[&function].names;
+                let params = &self.signatures[&function].params;
                 let receiver =
-                    names.first().is_some_and(|(p, _)| matches!(p.as_str(), "self" | "cls"));
-                names.get(usize::from(receiver)).is_none_or(|(p, _)| p != name)
+                    params.first().is_some_and(|p| matches!(p.name.as_str(), "self" | "cls"));
+                params.get(usize::from(receiver)).is_none_or(|p| p.name != name)
             });
         }
         let chains = Chains::new(legs, forwarders);
@@ -853,15 +738,12 @@ impl Seen {
 impl Call {
     /// What the call passes for `parameter`: nothing, if its default holds.
     fn passes(&self, parameter: &Parameter) -> Option<&Argument> {
-        self.argument(&parameter.name, parameter.at)
-    }
-
-    fn argument(&self, name: &str, at: Option<usize>) -> Option<&Argument> {
+        let (name, at) = (&parameter.name, parameter.at);
         if self.spread {
             // It may pass anything: `None`, or a value that is not written.
             return Some(&Argument { none: true, literal: None, choice: None });
         }
-        let keyword = self.keywords.iter().find(|(keyword, _)| *keyword == name);
+        let keyword = self.keywords.iter().find(|(keyword, _)| keyword == name);
         if let Some((_, argument)) = keyword {
             return Some(argument);
         }
@@ -870,51 +752,85 @@ impl Call {
     }
 }
 
-/// A finding for `flag` of `function`, `pkg.mod.f`, if each of its calls
-/// `seen` writes it as a literal or leaves it at its default.
-fn literal_flag(
-    function: &str,
-    signature: &Signature,
-    (flag, default): (&Parameter, bool),
-    seen: &[&Call],
-) -> Option<Finding> {
-    // The calls that set it to the other value.
-    let mut set = Vec::new();
-    for call in seen {
-        let value = call.passes(flag).map_or(Some(default), |argument| argument.literal)?;
-        if value != default {
-            set.push(call.site);
-        }
-    }
-    let other = if default { "False" } else { "True" };
-    let message = format!(
-        "`{function}` branches on `{}`, but each of its calls writes it as a literal: {} of {} set it to {other}",
-        flag.name,
-        set.len(),
-        seen.len()
-    );
-    Some(signature.finding(Smell::LiteralFlag, function, flag, message, set))
+/// One resolved signature and all its known production calls.
+struct Calls<'a> {
+    name: &'a str,
+    signature: &'a Signature,
+    seen: &'a [&'a Call],
 }
 
-/// A finding for `optional` of `function`, `pkg.mod.f`, if none of its calls
-/// `seen` passes `None`.
-fn over_validation(
-    function: &str,
-    signature: &Signature,
-    optional: &Parameter,
-    seen: &[&Call],
-) -> Option<Finding> {
-    if seen.iter().any(|call| call.passes(optional).is_none_or(|argument| argument.none)) {
-        return None;
+impl Calls<'_> {
+    fn report(&self, smell: Smell, param: &Parameter, message: String) -> Finding {
+        let sites = self.seen.iter().map(|call| call.site).collect();
+        self.signature.finding(smell, self.name, param, message, sites)
     }
-    let calls = if seen.len() == 1 {
-        "its 1 call never passes".to_owned()
-    } else {
-        format!("its {} calls never pass", seen.len())
-    };
-    let message = format!("`{function}` lets `{}` be None, but {calls} None", optional.name);
-    let also = seen.iter().map(|call| call.site).collect();
-    Some(signature.finding(Smell::OverValidation, function, optional, message, also))
+
+    fn findings(&self, internal: bool, tracked: bool) -> Vec<Finding> {
+        let mut hits = Vec::new();
+        let (name, n) = (self.name, self.seen.len());
+        if tracked
+            && let Some(result) = &self.signature.private_result
+            && self.seen.iter().all(|call| call.discarded)
+        {
+            let calls = counted(n, "known call");
+            hits.push(self.report(
+                Smell::UnusedReturn,
+                result,
+                format!("all {calls} of `{name}` discard its return value"),
+            ));
+        }
+        if internal && let Some((result, returns)) = &self.signature.result {
+            let (count, give) = (counted(*returns, "return"), agreeing(*returns, "gives", "give"));
+            let message =
+                format!("`{name}` lets its result be None, but its {count} never {give} None");
+            hits.push(self.report(Smell::OverValidation, result, message));
+        }
+        for p in &self.signature.params {
+            hits.extend(self.literal_flag(p));
+            if !internal {
+                continue;
+            }
+            if p.optional && self.seen.iter().all(|call| call.passes(p).is_some_and(|a| !a.none)) {
+                let (count, pass) = (counted(n, "call"), agreeing(n, "passes", "pass"));
+                let message = format!(
+                    "`{name}` lets `{}` be None, but its {count} never {pass} None",
+                    p.name
+                );
+                hits.push(self.report(Smell::OverValidation, p, message));
+            }
+            if let Some(value) = &p.selector
+                && n >= 2
+                && self
+                    .seen
+                    .iter()
+                    .all(|call| call.passes(p).and_then(|a| a.choice.as_ref()) == Some(value))
+            {
+                let message = format!("all {n} calls to `{name}` select `{} = {value}`", p.name);
+                hits.push(self.report(Smell::SpeculativeGenerality, p, message));
+            }
+        }
+        hits
+    }
+
+    fn literal_flag(&self, flag: &Parameter) -> Option<Finding> {
+        let default = flag.flag?;
+        let mut set = Vec::new();
+        for call in self.seen {
+            let value = call.passes(flag).map_or(Some(default), |argument| argument.literal)?;
+            if value != default {
+                set.push(call.site);
+            }
+        }
+        let other = if default { "False" } else { "True" };
+        let message = format!(
+            "`{}` branches on `{}`, but each of its calls writes it as a literal: {} of {} set it to {other}",
+            self.name,
+            flag.name,
+            set.len(),
+            self.seen.len()
+        );
+        Some(self.signature.finding(Smell::LiteralFlag, self.name, flag, message, set))
+    }
 }
 
 impl Signature {
@@ -943,22 +859,100 @@ impl Signature {
     }
 }
 
-/// The names that `function` branches on: what an `if`, a `while`, an
-/// `assert`, a conditional expression or a comprehension tests, and the
-/// operands of `and`, `or` and `not`.
-fn branched(function: &StmtFunctionDef) -> HashSet<&str> {
-    let mut tests = Tests(HashSet::new());
-    tests.visit_body(&function.body);
-    tests.0
+#[derive(Default)]
+struct Usage {
+    definition: TextSize,
+    references: usize,
+    branch: bool,
+    consumed: bool,
+    handoff: Option<(TextSize, Slot)>,
 }
 
-struct Tests<'a>(HashSet<&'a str>);
+/// A direct argument counts as a reference. A nested use cannot form a forwarding chain.
+struct Uses<'a, 'r, 'db> {
+    resolver: Option<&'r Resolver<'r, 'db>>,
+    params: HashMap<&'a str, Usage>,
+    nested: usize,
+}
 
-impl<'a> Tests<'a> {
+impl<'a, 'r, 'db> Uses<'a, 'r, 'db> {
+    fn parameters(
+        function: &'a StmtFunctionDef,
+        resolver: &'r Resolver<'r, 'db>,
+        checks: &Checks,
+    ) -> Vec<Parameter> {
+        let clumps = checks.contains(&Smell::DataClump);
+        let params = function
+            .parameters
+            .iter_non_variadic_params()
+            .map(|p| {
+                let name = &p.parameter.name;
+                (name.as_str(), Usage { definition: name.start(), ..Usage::default() })
+            })
+            .collect();
+        let mut uses = Self { params, resolver: clumps.then_some(resolver), nested: 0 };
+        uses.visit_body(&function.body);
+        let selector = checks
+            .contains(&Smell::SpeculativeGenerality)
+            .then(|| delegation::selector(function))
+            .flatten();
+        let parameters = &function.parameters;
+        let positional = parameters.posonlyargs.len() + parameters.args.len();
+        let mut skip = usize::from(!clumps);
+        parameters
+            .iter_non_variadic_params()
+            .enumerate()
+            .map(|(index, param)| {
+                let name = param.parameter.name.as_str();
+                if index == 0 && matches!(name, "self" | "cls") {
+                    skip += 1;
+                }
+                let default = param.default.as_deref();
+                let usage = uses.params.remove(name).unwrap_or_default();
+                Parameter {
+                    name: name.to_owned(),
+                    at: (index < positional).then_some(index),
+                    line: resolver.line(param),
+                    quote: resolver.quote(param),
+                    optional: default.is_some_and(Expr::is_none_literal_expr)
+                        || param
+                            .parameter
+                            .annotation
+                            .as_deref()
+                            .is_some_and(|ty| resolver.optional_annotation(ty)),
+                    flag: default
+                        .filter(|_| usage.branch)
+                        .and_then(Expr::as_boolean_literal_expr)
+                        .map(|b| b.value),
+                    selector: selector
+                        .as_ref()
+                        .filter(|(subject, _)| *subject == name)
+                        .map(|(_, value)| value.clone()),
+                    consumed: usage.consumed,
+                    handoff: usage.handoff.filter(|_| index >= skip && usage.references == 1),
+                }
+            })
+            .collect()
+    }
+
+    fn argument(&mut self, call: &ExprCall, expr: &'a Expr, slot: Option<Slot>) {
+        if let Some(name) = expr.as_name_expr()
+            && let Some(usage) = self.params.get_mut(name.id.as_str())
+            && let Some(slot) = slot
+        {
+            usage.references += 1;
+            usage.handoff = Some((call.start(), slot));
+        } else {
+            self.visit_expr(expr);
+        }
+    }
+
     fn test(&mut self, test: &'a Expr) {
         match test {
             Expr::Name(name) => {
-                self.0.insert(name.id.as_str());
+                if let Some(usage) = self.params.get_mut(name.id.as_str()) {
+                    usage.branch = true;
+                }
             }
             Expr::UnaryOp(not) if not.op == UnaryOp::Not => self.test(&not.operand),
             _ => {}
@@ -966,7 +960,7 @@ impl<'a> Tests<'a> {
     }
 }
 
-impl<'a> SourceOrderVisitor<'a> for Tests<'a> {
+impl<'a> SourceOrderVisitor<'a> for Uses<'a, '_, '_> {
     fn visit_stmt(&mut self, stmt: &'a Stmt) {
         match stmt {
             Stmt::If(check) => {
@@ -978,76 +972,6 @@ impl<'a> SourceOrderVisitor<'a> for Tests<'a> {
             Stmt::Assert(check) => self.test(&check.test),
             _ => {}
         }
-        source_order::walk_stmt(self, stmt);
-    }
-
-    fn visit_expr(&mut self, expr: &'a Expr) {
-        match expr {
-            Expr::If(choice) => self.test(&choice.test),
-            Expr::BoolOp(both) => both.values.iter().for_each(|value| self.test(value)),
-            _ => {}
-        }
-        source_order::walk_expr(self, expr);
-    }
-
-    fn visit_comprehension(&mut self, comprehension: &'a Comprehension) {
-        comprehension.ifs.iter().for_each(|test| self.test(test));
-        source_order::walk_comprehension(self, comprehension);
-    }
-}
-
-/// The parameters of `function` that its body hands to one call as they are,
-/// and uses in no other way, each with where it is handed.
-type Transfers<'a> = HashMap<&'a str, (TextSize, Slot)>;
-
-fn handed_on<'a>(
-    function: &'a StmtFunctionDef,
-    resolver: Option<&Resolver<'_, '_>>,
-) -> (Transfers<'a>, HashMap<&'a str, bool>) {
-    let names = function.parameters.iter_non_variadic_params();
-    let mut uses = Uses {
-        resolver,
-        parameters: names.map(|p| (p.parameter.name.as_str(), p.parameter.name.start())).collect(),
-        handed: HashMap::new(),
-        used: HashMap::new(),
-        nested: 0,
-    };
-    uses.visit_body(&function.body);
-    let Uses { handed, used, .. } = uses;
-    let single = (handed.into_iter())
-        .filter(|(name, _)| !used.contains_key(name))
-        .filter_map(|(name, mut calls)| (calls.len() == 1).then(|| (name, calls.remove(0))))
-        .collect();
-    (single, used)
-}
-
-/// How a function's body uses its parameters: those it hands to a call as
-/// they are, with the calls, and those it uses in another way.
-struct Uses<'a, 'r, 'db> {
-    resolver: Option<&'r Resolver<'r, 'db>>,
-    parameters: HashMap<&'a str, TextSize>,
-    handed: HashMap<&'a str, Vec<(TextSize, Slot)>>,
-    /// True when the current function reads the parameter outside a direct argument.
-    used: HashMap<&'a str, bool>,
-    /// How deep in nested functions and classes the walk is: what they hand
-    /// on, they use.
-    nested: usize,
-}
-
-impl<'a> Uses<'a, '_, '_> {
-    /// The parameter that `expr` is, as it is.
-    fn parameter(&self, expr: &'a Expr) -> Option<&'a str> {
-        let name = expr.as_name_expr()?.id.as_str();
-        self.parameters.contains_key(name).then_some(name)
-    }
-
-    fn hand(&mut self, call: &ExprCall, name: &'a str, slot: Slot) {
-        self.handed.entry(name).or_default().push((call.start(), slot));
-    }
-}
-
-impl<'a> SourceOrderVisitor<'a> for Uses<'a, '_, '_> {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
         let nested = matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_));
         self.nested += usize::from(nested);
         source_order::walk_stmt(self, stmt);
@@ -1056,42 +980,42 @@ impl<'a> SourceOrderVisitor<'a> for Uses<'a, '_, '_> {
 
     fn visit_expr(&mut self, expr: &'a Expr) {
         match expr {
-            Expr::Name(name) if self.parameters.contains_key(name.id.as_str()) => {
-                let id = name.id.as_str();
-                let used = self.used.entry(id).or_default();
-                if !*used && name.ctx == ExprContext::Load && self.nested == 0 {
-                    *used = self
-                        .resolver
-                        .is_some_and(|resolver| resolver.bound_at(name, self.parameters[id]));
+            Expr::If(choice) => self.test(&choice.test),
+            Expr::BoolOp(both) => both.values.iter().for_each(|value| self.test(value)),
+            Expr::Name(name) => {
+                if let Some(usage) = self.params.get_mut(name.id.as_str()) {
+                    usage.references += 1;
+                    if self.nested == 0 && name.ctx == ExprContext::Load && !usage.consumed {
+                        usage.consumed =
+                            self.resolver.is_some_and(|r| r.bound_at(name, usage.definition));
+                    }
                 }
             }
             Expr::Call(call) if self.nested == 0 => {
                 self.visit_expr(&call.func);
-                for (at, argument) in call.arguments.args.iter().enumerate() {
-                    match self.parameter(argument) {
-                        Some(name) => self.hand(call, name, Slot::At(at)),
-                        None => self.visit_expr(argument),
-                    }
+                for (at, arg) in call.arguments.args.iter().enumerate() {
+                    self.argument(call, arg, Some(Slot::At(at)));
                 }
                 for keyword in &call.arguments.keywords {
-                    match (&keyword.arg, self.parameter(&keyword.value)) {
-                        (Some(arg), Some(name)) => {
-                            self.hand(call, name, Slot::Named(arg.to_string()));
-                        }
-                        _ => self.visit_expr(&keyword.value),
-                    }
+                    self.argument(
+                        call,
+                        &keyword.value,
+                        keyword.arg.as_ref().map(|n| Slot::Named(n.to_string())),
+                    );
                 }
-                return;
-            }
-            Expr::Lambda(_) => {
-                self.nested += 1;
-                source_order::walk_expr(self, expr);
-                self.nested -= 1;
                 return;
             }
             _ => {}
         }
+        let nested = usize::from(expr.is_lambda_expr());
+        self.nested += nested;
         source_order::walk_expr(self, expr);
+        self.nested -= nested;
+    }
+
+    fn visit_comprehension(&mut self, comprehension: &'a Comprehension) {
+        comprehension.ifs.iter().for_each(|test| self.test(test));
+        source_order::walk_comprehension(self, comprehension);
     }
 }
 

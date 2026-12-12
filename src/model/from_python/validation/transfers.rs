@@ -27,9 +27,9 @@ pub(super) fn clumps(
         }
     }
     let mut findings = Vec::new();
-    for (&origin, signature) in signatures.iter().filter(|(_, s)| s.handed.len() >= 3) {
+    for (&origin, signature) in signatures.iter().filter(|(_, s)| s.handed().count() >= 3) {
         let mut groups = BTreeMap::new();
-        for (parameter, _) in &signature.handed {
+        for (parameter, _) in signature.handed() {
             let mut hand = (origin, parameter.name.as_str());
             let mut seen = HashSet::from([origin]);
             let mut route = Vec::new();
@@ -42,7 +42,7 @@ pub(super) fn clumps(
                 route.push((hand.0, site, start));
             }
             if route.len() >= 2
-                && signatures[&hand.0].consumed.contains(hand.1)
+                && signatures[&hand.0].parameter(hand.1).is_some_and(|p| p.consumed)
                 && seen.iter().any(|id| model.items[id.index()].owner != signature.module)
             {
                 groups.entry(route).or_insert_with(Vec::new).push(parameter);
@@ -125,10 +125,8 @@ impl<'a> Chains<'a> {
             let names: Vec<String> =
                 path.iter().map(|&function| model.qualified(function)).collect();
             let signature = &signatures[&function];
-            let parameter = (signature.handed.iter())
-                .find(|(parameter, _)| parameter.name == name)
-                .map(|(parameter, _)| parameter)
-                .expect("a chain starts at a handed parameter");
+            let parameter =
+                signature.parameter(name).expect("a chain starts at a handed parameter");
             let message = format!(
                 "`{}` takes `{name}` only to hand it on: {count} functions in a row pass it without a use, to `{}`",
                 names[0],
