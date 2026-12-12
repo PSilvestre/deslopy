@@ -137,6 +137,32 @@ rules! {
         select DataClump, "the values travel through", "consider one value object for the group if the values describe one concept";
     UnusedReturn, "unused-return-value", Off, "All known production calls discard a private function’s result"
         select UnusedReturn, "the calls are at", "check whether callers missed the result, or simplify the return while preserving side effects";
+    EmptyContextManager, "empty-context-manager", Off, "A private context manager only yields its input"
+        select EmptyContextManager, "related sites are at", "consider contextlib.nullcontext if callers need only a context manager";
+    RepeatedCleanup, "repeated-cleanup", Off, "Methods repeat the same resource cleanup and reset"
+        select RepeatedCleanup, "related sites are at", "share the guarded cleanup and keep the order of operations";
+    RepeatedErrorTranslation, "repeated-error-translation", Off, "Several handlers translate the same exception in the same way"
+        select RepeatedErrorTranslation, "related sites are at", "share the translation if the callers need the same error and cause";
+    UnpackedObject, "unpacked-object", Off, "Several calls pass the same fields of one object"
+        select UnpackedObject, "related sites are at", "pass the object if the callee can depend on its type";
+    FeatureEnvy, "feature-envy", Off, "An instance method ignores its receiver and works on another class"
+        select FeatureEnvy, "related sites are at", "consider moving this operation to the class that owns the data";
+    CallableClass, "callable-class", Off, "Clients construct a stateless class only to call its one operation"
+        select CallableClass, "related sites are at", "use a function if callers do not need a distinct type";
+    RepeatedDefault, "repeated-default", Off, "Functions repeat the same fallback for a missing field"
+        select RepeatedDefault, "related sites are at", "share the default in one accessor";
+    ScatteredInvariant, "scattered-invariant", Off, "Several modules reject the same value of a field"
+        select ScatteredInvariant, "related sites are at", "keep the constraint with the type if all callers require it";
+    ExclusiveFields, "exclusive-fields", Off, "An initializer requires exactly one of two optional fields"
+        select ExclusiveFields, "related sites are at", "consider separate variants so invalid combinations cannot occur";
+    RepeatedTransaction, "repeated-transaction", Off, "Functions repeat the same commit and rollback protocol"
+        select RepeatedTransaction, "related sites are at", "share a context manager that preserves the transaction boundaries";
+    RepeatedConstruction, "repeated-construction", Off, "Functions repeat a nested constructor call"
+        select RepeatedConstruction, "related sites are at", "consider a named constructor for this combination";
+    ManualDispatch, "manual-dispatch", Off, "Several functions map the same keys to the same operations"
+        select ManualDispatch, "related sites are at", "share a dispatch table if it preserves the fallback and argument order";
+    ChangeCoupling, "change-coupling", Off, "Related functions in separate modules repeatedly change together"
+        select ChangeCoupling, "related sites are at", "check whether one module can own the shared decision";
     RepeatedTraversal, "repeated-traversal", Off, "Methods repeat the same traversal of their children"
         select RepeatedTraversal, "the other sites are at", "share an iterator that yields each node before it reads its children";
     RepeatedAdapter, "repeated-adapter", Off, "Functions repeat a capability check and its fallback"

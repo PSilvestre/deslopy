@@ -15,6 +15,7 @@ use ruff_text_size::{Ranged, TextSize};
 mod clients;
 mod delegation;
 mod documentation;
+mod ownership;
 mod paths;
 mod patterns;
 mod reductions;
@@ -68,6 +69,7 @@ pub(super) struct Seen {
     scope: PathScope,
     paths: paths::Paths,
     tested: HashSet<String>,
+    ownership: ownership::Ownership,
     clients: Clients,
     delegates: Vec<(Finding, Vec<ItemId>)>,
     patterns: patterns::Patterns,
@@ -255,6 +257,9 @@ impl Seen {
         resolver: &Resolver<'_, '_>,
         site: (FileId, u32),
     ) {
+        if kind == ItemKind::Type && self.checks.contains(&Smell::CallableClass) {
+            self.ownership.reference(item, parents);
+        }
         let Some(call) = called(expr, parents) else {
             if kind == ItemKind::Function || (kind == ItemKind::Type && handed(expr, parents)) {
                 self.escaped.insert(item);
@@ -481,6 +486,7 @@ impl Seen {
         };
         let mut findings = self.parameters(model, &kinds, below);
         findings.extend(self.probes(model, &kinds, below));
+        findings.extend(self.ownership_findings(model, below));
         findings.extend(self.clients.findings(model));
         findings.extend(self.patterns.findings(model));
         findings

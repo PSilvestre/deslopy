@@ -213,10 +213,10 @@ fn run(options: Options) -> Result<bool, Error> {
     let enabled = |lint| levels.of(lint) != Level::Off;
     let checks = lint::checks(enabled);
     let mut model = model::build(&root, &project, options.python.as_deref(), scope, checks)?;
-    let history = log.read(&mut model)?;
+    let history = log.read(&mut model, enabled(lint::Lint::ChangeCoupling))?;
     let mut all = lint::check(&model, enabled);
-    if let Some(history) = &history {
-        history.weigh(&model, &mut all);
+    if let Some(history) = history {
+        history.apply(&model, &mut all);
     }
     all.sort_by(|a, b| {
         let rank =

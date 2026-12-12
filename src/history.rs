@@ -20,16 +20,20 @@
 //! `case`.
 //!
 //! An agent that fixes a finding adds commits to the history, and the history
-//! must not report the fix. It makes no finding: it weighs the findings that
+//! must not report the fix. It weighs the findings that
 //! the code shows, and a fix removes what the code shows. And it counts
 //! growth, not change. A kind is new in the first commit that writes it. A
 //! commit adds switch code when it adds more tests of the kinds than it
 //! removes. The commit in which the kinds first come counts as none. So code
 //! that a commit moves, and a rewrite that removes switches, add nothing.
 //!
+//! The optional change-coupling check uses function names from Git hunk headers.
+//!
 //! A project reads its history unless `history = false` in `[tool.deslopy]`.
 //! Without `history = true`, a project that is not in a git repository, or
 //! whose clone is shallow, reads none, and says nothing of it.
+
+mod coupling;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -63,6 +67,7 @@ type Written<'m> = HashMap<&'m str, Vec<(usize, usize)>>;
 pub(crate) struct History {
     /// The commits of the last months, each by the files that it changed.
     recent: Vec<BTreeSet<FileId>>,
+    pairs: Vec<Diagnostic>,
 }
 
 /// The git log of a project, which git writes while deslopy reads the code.
@@ -102,10 +107,10 @@ pub(crate) fn start(root: &Path, asked: Option<bool>) -> Result<Log, Error> {
 impl Log {
     /// The history, once git has written it, with what it shows of the kinds
     /// of `model`'s findings, if the project reads one.
-    pub(crate) fn read(self, model: &mut Model) -> Result<Option<History>, Error> {
+    pub(crate) fn read(self, model: &mut Model, pairs: bool) -> Result<Option<History>, Error> {
         let Some(written) = self.written else { return Ok(None) };
         match written.join().expect("git's reader does not panic") {
-            Ok(log) => Ok(Some(history(model, &log))),
+            Ok(log) => Ok(Some(history(model, &log, pairs))),
             Err(_) if self.asked.is_none() => Ok(None),
             Err(error) => Err(error),
         }
@@ -114,7 +119,7 @@ impl Log {
 
 /// Reads `log`, the git log of `model`'s project, and adds to its findings
 /// what it shows of their kinds.
-fn history(model: &mut Model, log: &str) -> History {
+fn history(model: &mut Model, log: &str, pairs: bool) -> History {
     let mut written: Written = HashMap::new();
     for (at, finding) in model.findings.iter().enumerate() {
         for (kind, name) in finding.kinds.iter().enumerate() {
@@ -124,13 +129,30 @@ fn history(model: &mut Model, log: &str) -> History {
     let mut changes: Vec<Change> = Vec::new();
     lines(log, |line| {
         if let Line::Commit(time) = line {
-            changes.push(Change { time, files: Vec::new(), renames: Vec::new(), hits: Vec::new() });
+            changes.push(Change {
+                time,
+                files: Vec::new(),
+                renames: Vec::new(),
+                hits: Vec::new(),
+                functions: Vec::new(),
+            });
         }
         let Some(change) = changes.last_mut() else { return };
         match line {
             Line::Commit(_) => {}
             Line::File(path) => change.files.push(path),
             Line::Renamed(from, to) => change.renames.push((from, to)),
+            Line::Hunk(header) => {
+                if pairs
+                    && let Some(index) = change.files.len().checked_sub(1)
+                    && let Some((_, context)) = header.split_once(" @@ ")
+                    && let Some(signature) =
+                        context.strip_prefix("def ").or_else(|| context.strip_prefix("async def "))
+                    && let Some((name, _)) = signature.split_once('(')
+                {
+                    change.functions.push((index, name));
+                }
+            }
             Line::Added(text) => change.note(text, 1, &written),
             Line::Removed(text) => change.note(text, -1, &written),
         }
@@ -155,7 +177,15 @@ fn history(model: &mut Model, log: &str) -> History {
     for (finding, count) in findings.filter(|(_, count)| count.started()) {
         finding.notes.push(count.note());
     }
-    History { recent: recent(&changes, &named) }
+    let last = changes.iter().map(|change| change.time).max().unwrap_or_default();
+    let since =
+        last - MONTH * i64::try_from(Limit::HistoryMonths.get()).unwrap_or(i64::MAX / MONTH);
+    let pairs = if pairs && model.complete {
+        coupling::find(model, &changes, &named, since)
+    } else {
+        Vec::new()
+    };
+    History { recent: recent(&changes, &named, since), pairs }
 }
 
 /// What one commit changed: when, the files it changed, by their names
@@ -165,6 +195,7 @@ struct Change<'a> {
     files: Vec<&'a str>,
     renames: Vec<(&'a str, &'a str)>,
     hits: Vec<Hit>,
+    functions: Vec<(usize, &'a str)>,
 }
 
 impl Change<'_> {
@@ -221,10 +252,7 @@ fn now_of<'a>(now: &HashMap<&'a str, &'a str>, path: &'a str) -> &'a str {
 
 /// The files of the model that each commit of the last months changed, by
 /// their names now, newest first.
-fn recent(changes: &[Change], named: &[Vec<Option<FileId>>]) -> Vec<BTreeSet<FileId>> {
-    let last = changes.iter().map(|change| change.time).max().unwrap_or_default();
-    let since =
-        last - MONTH * i64::try_from(Limit::HistoryMonths.get()).unwrap_or(i64::MAX / MONTH);
+fn recent(changes: &[Change], named: &[Vec<Option<FileId>>], since: i64) -> Vec<BTreeSet<FileId>> {
     let recent = changes.iter().zip(named).rev().filter(|(change, _)| change.time >= since);
     recent
         .map(|(_, files)| files.iter().flatten().copied().collect::<BTreeSet<FileId>>())
@@ -236,7 +264,8 @@ impl History {
     /// Gives each of `diagnostics` its weight: the recent commits that
     /// changed its files. Its first note says how many, and how many of them
     /// changed two or more of its modules.
-    pub(crate) fn weigh(&self, model: &Model, diagnostics: &mut [Diagnostic]) {
+    pub(crate) fn apply(self, model: &Model, diagnostics: &mut Vec<Diagnostic>) {
+        diagnostics.extend(self.pairs);
         let module = |file: &FileId| model.files[file.index()].module;
         let months = counted(Limit::HistoryMonths.get(), "month");
         for diagnostic in diagnostics {
@@ -384,6 +413,7 @@ enum Line<'a> {
     File(&'a str),
     /// A file that the commit renames: its name before, and after.
     Renamed(&'a str, &'a str),
+    Hunk(&'a str),
     Added(&'a str),
     Removed(&'a str),
 }
@@ -425,15 +455,12 @@ fn lines<'a>(log: &'a str, mut each: impl FnMut(Line<'a>)) {
             each(Line::Commit(time.trim().parse().unwrap_or_default()));
         } else if line.starts_with("diff --git ") {
             header = true;
+        } else if line.starts_with("@@") {
+            header = false;
+            each(Line::Hunk(line));
         } else if header {
-            header = !line.starts_with("@@");
-            if let Some(file) = line.strip_prefix("+++ b/") {
-                each(Line::File(file));
-            } else if let Some(from) = line.strip_prefix("rename from ") {
-                renamed = Some(from);
-            } else if let (Some(to), Some(from)) = (line.strip_prefix("rename to "), renamed.take())
-            {
-                each(Line::Renamed(from, to));
+            if let Some(entry) = file_header(line, &mut renamed) {
+                each(entry);
             }
         } else if let Some(added) = line.strip_prefix('+') {
             each(Line::Added(added));
@@ -441,6 +468,19 @@ fn lines<'a>(log: &'a str, mut each: impl FnMut(Line<'a>)) {
             each(Line::Removed(removed));
         }
     }
+}
+
+/// A deleted file has no current path. Keep its hunks separate from the preceding file.
+fn file_header<'a>(line: &'a str, renamed: &mut Option<&'a str>) -> Option<Line<'a>> {
+    if let Some(path) = line.strip_prefix("+++ ") {
+        return Some(Line::File(path.strip_prefix("b/").unwrap_or(path)));
+    }
+    if let Some(from) = line.strip_prefix("rename from ") {
+        *renamed = Some(from);
+        return None;
+    }
+    let to = line.strip_prefix("rename to ")?;
+    Some(Line::Renamed(renamed.take()?, to))
 }
 
 /// The error of a git that does not run.

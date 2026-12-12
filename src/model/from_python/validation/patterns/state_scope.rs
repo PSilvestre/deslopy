@@ -1,7 +1,7 @@
 use ruff_python_ast::helpers::any_over_body;
 use ruff_python_ast::{Expr, ExprCall, Stmt, StmtFunctionDef};
 
-use super::{assignment, name, plain};
+use super::{Finding, Origin, Resolver, Smell, assignment, name, plain};
 use crate::model::from_python::definitions::receiver;
 
 /// An adjacent save and try. Setup runs inside the protected region.
@@ -99,4 +99,37 @@ fn saved_args(call: &ExprCall, saved: &str) -> Option<String> {
         })
         .collect();
     Some(parts?.join(", "))
+}
+
+/// A generator that lends its input without changing it or taking responsibility for it.
+pub(super) fn empty(body: &[Stmt], resolver: &Resolver<'_, '_>, origin: &Origin) -> Vec<Finding> {
+    body.iter()
+        .filter_map(Stmt::as_function_def_stmt)
+        .filter_map(|f| {
+            let [decorator] = &f.decorator_list[..] else { return None };
+            let [Stmt::Expr(stmt)] =
+                ruff_python_ast::helpers::body_without_leading_docstring(&f.body)
+            else {
+                return None;
+            };
+            let yielded = stmt.value.as_yield_expr()?.value.as_deref()?;
+            let param = f.parameters.iter_non_variadic_params().next()?;
+            let kind = if f.is_async { "asynccontextmanager" } else { "contextmanager" };
+            if !f.name.starts_with('_')
+                || resolver.public(&f.name)
+                || f.parameters.iter().count() != 1
+                || param.default.is_some()
+                || name(yielded)? != param.parameter.name.as_str()
+                || !resolver.standard(&decorator.expression, "contextlib.pyi", kind)
+            {
+                return None;
+            }
+            Some(origin.finding(
+                Smell::EmptyContextManager,
+                &format!(".{}", f.name),
+                format!("`{}` only yields its input without setup or cleanup", f.name),
+                [(resolver.line(stmt), resolver.quote(stmt))],
+            ))
+        })
+        .collect()
 }

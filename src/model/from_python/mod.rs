@@ -109,6 +109,7 @@ pub(crate) fn build(
         model
             .findings
             .extend(field_checks.iter().flat_map(|check| check(body, &resolver, &origin)));
+        found.seen.ownership(body, &resolver, &origin, &model);
         found.seen.collect_paths(body, &resolver, &origin, &functions, package);
         found.seen.delegates(body, &resolver, &origin, &model, package);
         let module = references::Module {

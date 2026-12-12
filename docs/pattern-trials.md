@@ -626,3 +626,63 @@ I checked the seven experimental path rules, `compat-comment`, `repeated-backend
 The path rules kept their five warnings. The comment check found three compatibility modules in virtualenv.
 The three design pattern checks found no matches in this sample.
 These counts measure changes in reports. They do not measure precision.
+
+## Design checks and their inverses
+
+I ran the twelve proposed design checks and `empty-context-manager` on the [same 12 revisions](#seven-checks-on-12-fresh-projects).
+I used one default scan, one combined scan and thirteen individual scans per project.
+All 180 scans completed. The individual checks agreed with the combined run. The default diagnostics stayed unchanged.
+These snapshots had history disabled. They test that `change-coupling` stays quiet without Git evidence.
+
+| Project | Findings | What repeated |
+| --- | ---: | --- |
+| Uvicorn | 6 | Five cleanup sequences and one group of arguments |
+| HTTPX | 2 | Translation of zlib and Brotli exceptions into decoding errors |
+| pipx | 2 | Options passed to a function and a constructor |
+| Other nine projects | 0 | No matches |
+
+The HTTPX check grouped three simple zlib handlers. A fourth handler retries the operation, so it stayed separate.
+The pipx retry passes the same options twice. Passing the entire configuration can introduce an unwanted dependency.
+Check the direction of the dependency before changing the signature.
+
+### Uvicorn cleanup trial
+
+Two WebSocket implementations each cancel and reset a close timer in three methods.
+In a temporary copy, I extracted one method per implementation.
+Each method returned whether it cancelled a timer.
+One caller used that result to close the transport only when a timer existed.
+
+Both timer findings disappeared. The other three cleanup findings stayed.
+The change added one line per implementation.
+The same 44 selected upstream WebSocket tests passed before and after. The test runner skipped 22 cases in each run.
+The selection covered pending closes, connection loss, close handshakes and shutdown.
+A smaller number of cleanup sites can help when the protocol changes. It does not guarantee a shorter implementation.
+
+### HTTPX error translation trial
+
+I used a temporary copy of HTTPX and one context manager that accepts an exception type.
+It translated errors in three zlib handlers and two Brotli handlers. The separate zlib retry kept its original logic.
+Both findings disappeared. The change saved one line, including the import and helper.
+
+I ran the upstream decoder tests with the project's pinned `chardet==5.2.0`.
+All 40 tests passed before and after. With `chardet==7.7.0`, both versions failed the same two encoding tests.
+I did not measure the runtime cost of adding a context manager to the decoding path.
+
+### History and ownership
+
+I also scanned two application snapshots with complete Git histories and pytest with a shallow history.
+The application scans included their bundled code.
+
+| Sample | Findings | Checks |
+| --- | ---: | --- |
+| Application A | 6 | Three argument groups and three shared constraints |
+| Application B | 18 | Fifteen argument groups, one cleanup, one misplaced operation and one nested construction |
+| pytest | 0 | No matches |
+
+Six of the thirteen checks reported 34 findings across these 15 projects.
+No history check reported a pair in these scans.
+The Git test project exercises repeated edits, unrelated functions in the same file and edits to only one side.
+It also checks that disabling history removes the finding.
+
+Keep these checks opt-in. The package trials measure report counts and agreement across configurations.
+They do not establish how many suggestions improve the design.

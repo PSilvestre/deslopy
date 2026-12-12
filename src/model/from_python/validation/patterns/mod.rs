@@ -6,6 +6,7 @@ mod dataclass_copy;
 mod handlers;
 mod policy;
 mod properties;
+mod repetition;
 mod selection;
 mod state_scope;
 mod traversal;
@@ -16,6 +17,7 @@ use ruff_python_ast::{Expr, ExprCall, Stmt, StmtFunctionDef};
 
 use super::Resolver;
 use crate::model::{Checks, FileId, Finding, Item, ItemId, Model, Smell};
+use ruff_text_size::{Ranged, TextRange};
 
 use crate::model::from_python::Origin;
 
@@ -29,6 +31,7 @@ pub(in crate::model::from_python) fn field_checks(checks: &Checks) -> Vec<Check>
         (Smell::DataclassCopy, dataclass_copy::find),
         (Smell::RedundantModel, dataclass_copy::conversions),
         (Smell::RepeatedProperty, properties::find),
+        (Smell::EmptyContextManager, state_scope::empty),
     ]
     .into_iter()
     .filter_map(|(smell, check)| checks.contains(&smell).then_some(check))
@@ -37,6 +40,14 @@ pub(in crate::model::from_python) fn field_checks(checks: &Checks) -> Vec<Check>
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Pattern {
+    Cleanup(ItemId, String, String),
+    Translation(FileId, String, String),
+    Unpacked(ItemId, ItemId, Vec<(String, String)>),
+    Default(ItemId, String),
+    Invariant(ItemId, String, String),
+    Transaction(ItemId, String),
+    Construction(Vec<ItemId>, String),
+    Dispatch(BTreeMap<String, ItemId>),
     Policy(String),
     Walk(ItemId, String),
     State(ItemId, String),
@@ -49,6 +60,7 @@ enum Pattern {
 struct Site {
     at: (FileId, u32),
     quote: String,
+    other: BTreeSet<u32>,
     /// The operation or product selected by a switch.
     role: String,
 }
@@ -68,14 +80,24 @@ impl Patterns {
         if rules.is_empty() {
             return;
         }
+        let mut add = |pattern, role, at: TextRange| {
+            let calls = matches!(pattern, Pattern::Unpacked(..));
+            let line = resolver.line(at);
+            let site = self.0.entry(pattern).or_default().entry(item).or_insert_with(|| Site {
+                at: (file, line),
+                quote: resolver.quote(at),
+                role,
+                other: BTreeSet::new(),
+            });
+            if calls && line != site.at.1 {
+                site.other.insert(line);
+            }
+        };
+        for (pattern, at) in repetition::read(rules, function, (item, items), file, resolver) {
+            add(pattern, String::new(), at);
+        }
         for (index, stmt) in function.body.iter().enumerate() {
-            let mut record = |pattern, role| {
-                self.0.entry(pattern).or_default().entry(item).or_insert_with(|| Site {
-                    at: (file, resolver.line(stmt)),
-                    quote: resolver.quote(stmt),
-                    role,
-                });
-            };
+            let mut record = |pattern, role| add(pattern, role, stmt.range());
             if index == 0
                 && rules.contains(&Smell::DuplicatePolicy)
                 && items[item.index()].parent.is_none()
@@ -118,73 +140,18 @@ impl Patterns {
         self.0
             .into_iter()
             .filter_map(|(pattern, sites)| {
-                if sites.len() < 2 {
+                let count = sites.values().map(|s| 1 + s.other.len()).sum::<usize>();
+                if count < 2 || (matches!(pattern, Pattern::Default(..)) && count < 3) {
                     return None;
                 }
-                let roles = || {
-                    let names: BTreeSet<_> = sites.values().map(|s| s.role.as_str()).collect();
-                    (names.len() >= 2).then(|| names.into_iter().collect::<Vec<_>>().join(", "))
-                };
-                let (smell, detail) = match pattern {
-                    Pattern::Policy(expression) => {
-                        let mut modules = sites.keys().map(|id| model.items[id.index()].owner);
-                        let first = modules.next()?;
-                        if modules.all(|m| m == first) {
-                            return None;
-                        }
-                        (Smell::DuplicatePolicy, format!("repeat the decision `{expression}`"))
+                if matches!(pattern, Pattern::Policy(_) | Pattern::Invariant(..)) {
+                    let mut modules = sites.keys().map(|id| model.items[id.index()].owner);
+                    let first = modules.next()?;
+                    if modules.all(|m| m == first) {
+                        return None;
                     }
-                    Pattern::Walk(class, walk) => (
-                        Smell::RepeatedTraversal,
-                        format!("walk the children of `{}` with `{walk}`", model.qualified(class)),
-                    ),
-                    Pattern::State(class, state) => (
-                        Smell::RepeatedStateScope,
-                        format!("save and restore `{state}` on `{}`", model.qualified(class)),
-                    ),
-                    Pattern::Chain(handlers) => {
-                        let names: Vec<_> = handlers
-                            .iter()
-                            .map(|(id, slots)| {
-                                format!(
-                                    "{}({})",
-                                    model.qualified(*id),
-                                    slots
-                                        .iter()
-                                        .map(|i| format!("arg{}", i + 1))
-                                        .collect::<Vec<_>>()
-                                        .join(", ")
-                                )
-                            })
-                            .collect();
-                        (Smell::RepeatedHandlerChain, format!("try {} in order", names.join(", ")))
-                    }
-                    Pattern::Adapter(class, methods, ..) => {
-                        let name = class.map_or(methods.clone(), |id| {
-                            format!("{}.{methods}", model.qualified(id))
-                        });
-                        (Smell::RepeatedAdapter, format!("repeat the same fallback for `{name}`"))
-                    }
-                    Pattern::Backend(_, selector, modules) => {
-                        let choices = modules
-                            .iter()
-                            .map(|(id, module)| format!("{} → {module}", model.qualified(*id)))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        (
-                            Smell::RepeatedBackend,
-                            format!("select backends by `{selector}` for {} ({choices})", roles()?),
-                        )
-                    }
-                    Pattern::Family(_, selector, kinds) => {
-                        let kinds: Vec<_> = kinds.iter().map(|(_, name)| name.as_str()).collect();
-                        let roles = roles()?;
-                        (
-                            Smell::ConstructorFamily,
-                            format!("select {roles} with `{selector}` for {}", kinds.join(", ")),
-                        )
-                    }
-                };
+                }
+                let (smell, detail) = pattern.describe(model, &sites)?;
                 let (&first, site) =
                     sites.iter().find(|(id, _)| model.in_scope(model.items[id.index()].owner))?;
                 let mut names: Vec<_> = sites.keys().map(|&id| model.qualified(id)).collect();
@@ -193,16 +160,140 @@ impl Patterns {
                 Some(Finding {
                     smell,
                     key: format!("{names}: {detail}"),
-                    message: format!("{} functions {detail}", sites.len()),
+                    message: format!(
+                        "{count} {} {detail}",
+                        if count == sites.len() { "functions" } else { "calls" }
+                    ),
                     module: model.items[first.index()].owner,
                     at: site.at,
                     quote: site.quote.clone(),
-                    also: sites.iter().filter(|(id, _)| **id != first).map(|(_, s)| s.at).collect(),
+                    also: sites
+                        .iter()
+                        .flat_map(|(&id, s)| {
+                            (id != first)
+                                .then_some(s.at)
+                                .into_iter()
+                                .chain(s.other.iter().map(|&line| (s.at.0, line)))
+                        })
+                        .collect(),
                     notes: Vec::new(),
                     kinds: Vec::new(),
                 })
             })
             .collect()
+    }
+}
+
+impl Pattern {
+    fn describe(self, model: &Model, sites: &BTreeMap<ItemId, Site>) -> Option<(Smell, String)> {
+        let roles = || {
+            let names: BTreeSet<_> = sites.values().map(|s| s.role.as_str()).collect();
+            (names.len() >= 2).then(|| names.into_iter().collect::<Vec<_>>().join(", "))
+        };
+        Some(match self {
+            Pattern::Cleanup(id, field, action) => (
+                Smell::RepeatedCleanup,
+                format!("call `{}.{field}.{action}()` and reset the field", model.qualified(id)),
+            ),
+            Pattern::Translation(_, source, target) => (
+                Smell::RepeatedErrorTranslation,
+                format!("translate `{source}` to `{target}` with the same cause"),
+            ),
+            Pattern::Unpacked(target, class, fields) => {
+                let fields = fields
+                    .iter()
+                    .map(
+                        |(slot, field)| {
+                            if slot == field { field.clone() } else { format!("{slot}={field}") }
+                        },
+                    )
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (
+                    Smell::UnpackedObject,
+                    format!(
+                        "pass {fields} from `{}` to `{}`",
+                        model.qualified(class),
+                        model.qualified(target)
+                    ),
+                )
+            }
+            Pattern::Default(field, value) => (
+                Smell::RepeatedDefault,
+                format!("use `{value}` when `{}` is None", model.qualified(field)),
+            ),
+            Pattern::Invariant(field, condition, error) => (
+                Smell::ScatteredInvariant,
+                format!("raise `{error}` when `{} {condition}`", model.qualified(field)),
+            ),
+            Pattern::Transaction(class, error) => (
+                Smell::RepeatedTransaction,
+                format!("commit `{}` and roll back on `{error}`", model.qualified(class)),
+            ),
+            Pattern::Construction(_, expr) => {
+                (Smell::RepeatedConstruction, format!("build `{expr}`"))
+            }
+            Pattern::Dispatch(table) => {
+                let pairs = table
+                    .iter()
+                    .map(|(key, target)| format!("{key} → {}", model.qualified(*target)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (Smell::ManualDispatch, format!("repeat the dispatch {pairs}"))
+            }
+            Pattern::Policy(expression) => {
+                (Smell::DuplicatePolicy, format!("repeat the decision `{expression}`"))
+            }
+            Pattern::Walk(class, walk) => (
+                Smell::RepeatedTraversal,
+                format!("walk the children of `{}` with `{walk}`", model.qualified(class)),
+            ),
+            Pattern::State(class, state) => (
+                Smell::RepeatedStateScope,
+                format!("save and restore `{state}` on `{}`", model.qualified(class)),
+            ),
+            Pattern::Chain(handlers) => {
+                let names: Vec<_> = handlers
+                    .iter()
+                    .map(|(id, slots)| {
+                        format!(
+                            "{}({})",
+                            model.qualified(*id),
+                            slots
+                                .iter()
+                                .map(|i| format!("arg{}", i + 1))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    })
+                    .collect();
+                (Smell::RepeatedHandlerChain, format!("try {} in order", names.join(", ")))
+            }
+            Pattern::Adapter(class, methods, ..) => {
+                let name = class
+                    .map_or(methods.clone(), |id| format!("{}.{methods}", model.qualified(id)));
+                (Smell::RepeatedAdapter, format!("repeat the same fallback for `{name}`"))
+            }
+            Pattern::Backend(_, selector, modules) => {
+                let choices = modules
+                    .iter()
+                    .map(|(id, module)| format!("{} → {module}", model.qualified(*id)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (
+                    Smell::RepeatedBackend,
+                    format!("select backends by `{selector}` for {} ({choices})", roles()?),
+                )
+            }
+            Pattern::Family(_, selector, kinds) => {
+                let kinds: Vec<_> = kinds.iter().map(|(_, name)| name.as_str()).collect();
+                let roles = roles()?;
+                (
+                    Smell::ConstructorFamily,
+                    format!("select {roles} with `{selector}` for {}", kinds.join(", ")),
+                )
+            }
+        })
     }
 }
 

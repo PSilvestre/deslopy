@@ -209,6 +209,19 @@ Coding agents, in `AGENTS.md`:
 | `repeated-operation` | Two client modules repeat the same pair of method calls on one object. | off |
 | `data-clump` | Three or more parameters travel together through two calls across modules. | off |
 | `unused-return-value` | Every known caller discards a private function's result. | off |
+| `empty-context-manager` | A private context manager only yields its input. | off |
+| `repeated-cleanup` | Methods repeat the same resource cleanup and reset. | off |
+| `repeated-error-translation` | Several handlers translate the same exception in the same way. | off |
+| `unpacked-object` | Several calls pass the same fields of one object. | off |
+| `feature-envy` | An instance method ignores its receiver and works on another class. | off |
+| `callable-class` | Clients construct a stateless class only to call its one operation. | off |
+| `repeated-default` | Functions repeat the same fallback for a missing field. | off |
+| `scattered-invariant` | Several modules reject the same value of a field. | off |
+| `exclusive-fields` | An initializer requires exactly one of two optional fields. | off |
+| `repeated-transaction` | Functions repeat the same commit and rollback protocol. | off |
+| `repeated-construction` | Functions repeat a nested constructor call. | off |
+| `manual-dispatch` | Several functions map the same keys to the same operations. | off |
+| `change-coupling` | Related functions in separate modules repeatedly change together. | off |
 | `repeated-traversal` | Methods repeat the same tree walk to update node attributes. | off |
 | `repeated-adapter` | Functions repeat a capability check, its fallback, and its error handling. | off |
 | `repeated-backend` | Functions choose the same modules for different operations. | off |
@@ -252,6 +265,8 @@ error[over-validation]: `orders.checkout.pay` lets `coupon` be None, but its 2 c
 ## Design patterns
 
 These lints suggest design patterns when the code shows repeated work.
+The [experimental design checks](docs/lints.md#experimental-design-checks) also look for unnecessary classes, scattered rules and functions that change together.
+All checks in that group default to off.
 
 | Lint | The code shows | The pattern |
 | --- | --- | --- |
@@ -260,6 +275,18 @@ These lints suggest design patterns when the code shows repeated work.
 | `copied-override` | Sibling overrides that repeat the same steps | Template Method |
 | `parallel-hierarchy` | Subclasses in pairs: `JsonReader` and `JsonWriter` | Bridge, or one class for each pair |
 | `wide-class` | Many attributes that `__init__` copies from its parameters | A settings object, such as a frozen dataclass |
+| `empty-context-manager` | A generator only yields its input | `contextlib.nullcontext` |
+| `repeated-cleanup` | Methods repeat a guard, cleanup and reset | Extract Function |
+| `repeated-error-translation` | Handlers translate the same error | Shared exception translation |
+| `unpacked-object` | Calls repeat the same fields of one object | Preserve Whole Object |
+| `feature-envy` | A method works on another class's fields | Move Function |
+| `callable-class` | Callers immediately use one stateless operation | First-class function |
+| `repeated-default` | Several functions supply one fallback | Shared accessor or Special Case |
+| `scattered-invariant` | Modules enforce the same constraint | Validation on the owning type |
+| `exclusive-fields` | A constructor accepts exactly one of two fields | Separate variants |
+| `repeated-transaction` | Callers commit and roll back in the same way | Unit of Work or context manager |
+| `repeated-construction` | Callers build the same nested objects | Named constructor |
+| `manual-dispatch` | Switches repeat one mapping from keys to functions | Dispatch table |
 | `repeated-traversal` | Separate methods repeat the queue and child lookup | Iterator |
 | `repeated-adapter` | Several callers translate the same API difference | Adapter |
 | `repeated-backend` | Several operations repeat the same choice of module | Strategy, with a module for each backend |

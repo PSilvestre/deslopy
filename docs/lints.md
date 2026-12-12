@@ -87,7 +87,7 @@ deslopy ranks the findings of each lint by the commits of the last `history.mont
 their code. For `repeated-switch`, it also counts the commits that add a kind and those that add
 switch code, and says which grows. A fix adds commits too, so:
 
-- The history makes no finding. It weighs the findings that the code shows.
+- By default, history ranks existing findings. The optional [change-coupling](#change-coupling) check also uses history to find related edits.
 - It counts growth, not change. A moved class is not a new kind, and a moved switch adds nothing.
 - A kind comes in any file. Switch code is only in the files of the finding's switches: a test of
   the same name in other code, such as `"weight"`, is another design.
@@ -759,6 +759,146 @@ Every known call to a private function discards its result. This experimental ru
 - It skips decorated functions, generators, coroutines, special methods, and methods with an unresolved caller or override.
 - A private name in a string can indicate reflection. The rule skips matching names throughout the project.
 - Check whether a caller missed the value. Preserve side effects when removing a return expression.
+
+## Experimental design checks
+
+These checks default to off. Each runs through the normal linter.
+Start with one check and compare the suggested change with the original code.
+A shared operation can reduce the places that need a fix, even when it adds lines.
+
+```toml
+[tool.deslopy.lints]
+empty-context-manager = "warn"
+repeated-cleanup = "warn"
+repeated-error-translation = "warn"
+unpacked-object = "warn"
+feature-envy = "warn"
+callable-class = "warn"
+repeated-default = "warn"
+scattered-invariant = "warn"
+exclusive-fields = "warn"
+repeated-transaction = "warn"
+repeated-construction = "warn"
+manual-dispatch = "warn"
+change-coupling = "warn"
+```
+
+[Package results and a cleanup trial](pattern-trials.md#design-checks-and-their-inverses)
+
+## empty-context-manager
+
+A private module function uses the standard `@contextmanager` or `@asynccontextmanager` decorator.
+It has one required parameter. After an optional docstring, it only yields that parameter.
+The check skips decorators from other libraries, explicit `__all__` exports and functions with setup or cleanup.
+Consider `contextlib.nullcontext` if callers only need a context manager.
+Keep the wrapper if callers also rely on its decorator behavior.
+
+## repeated-cleanup
+
+Two methods of one class guard the same field, call the same method and clear the field.
+
+```python
+if self.timer is not None:
+    self.timer.cancel()
+    self.timer = None
+```
+
+The call must take no arguments. An `else` excludes the guard.
+Keep any later statements under the original condition. They can depend on whether cleanup ran.
+
+## repeated-error-translation
+
+Two functions in the same file catch the same exception and raise the same replacement.
+Each handler must contain only a raise with the caught exception as its explicit cause.
+The check compares the written names and the replacement expression. It skips retries and multiple handlers.
+
+For example, HTTPX translates `zlib.error` into `DecodingError` in several decoders.
+Share a translation only if the callers need the same message, cause and recovery behavior.
+
+## unpacked-object
+
+Two calls to the same project function or constructor pass at least three distinct fields of one object.
+The field owner and argument positions or keyword names must agree. The calls can appear in one function.
+The check skips argument unpacking and unknown field owners.
+
+For example, two callers pass `config.host`, `config.port` and `config.tls` to `connect`.
+Consider passing the configuration if the callee already depends on its type.
+Keep a narrow set of arguments if the object would introduce a dependency on a higher layer.
+
+## feature-envy
+
+An instance method ignores its receiver and reads at least three distinct fields from its only other parameter.
+The fields must resolve to one other project class. A write or an unresolved direct attribute excludes the method.
+The check skips decorated methods, special methods and classes with bases, decorators or metaclass arguments.
+Consider moving the operation if the other class owns the decision. A separate formatter can be intentional.
+
+## callable-class
+
+A private class has one instance method that ignores its receiver. The method can be `__call__`.
+All known production references construct the class with no arguments and immediately call that operation.
+For example, `_Trim().apply(text)` can become `_trim(text)`.
+
+The check needs a complete scan. It skips explicit exports, stored instances, inheritance, decorators and additional class state.
+Keep the class if external code relies on its identity or registers it dynamically.
+
+## repeated-default
+
+At least three functions use the same literal when the same project field is `None`.
+The check accepts both orders of a conditional expression, such as `page.title if page.title is not None else "untitled"`.
+A truth test can change the result for an empty string. The check skips truth tests.
+Share the fallback in an accessor when it belongs to the field.
+
+## scattered-invariant
+
+Functions in separate modules reject the same value of a resolved field.
+Each guard compares the field with a number or string and raises the same built-in exception type.
+For example, `config.size < 2` and `self.config.size < 2` can refer to the same field.
+The messages can differ. The check skips compound tests and fallback branches.
+Move the rule to the type only if every valid instance must satisfy it.
+
+## exclusive-fields
+
+A constructor rejects both missing and both present arguments with a guard such as
+`if (value is None) == (error is None): raise ValueError()`.
+It stores each optional parameter in a field of the same name. A second method reads both fields.
+Consider separate success and failure variants if this makes the remaining checks unnecessary.
+
+## repeated-transaction
+
+Two functions perform work in a `try` block and commit at the end.
+Their single handler catches the same built-in exception, rolls back the same local object and raises again.
+The objects must resolve to the same project class. Both calls take no arguments.
+The check skips `else`, `finally`, extra recovery steps and exception groups.
+A shared context manager can preserve the order and boundaries of these operations.
+
+## repeated-construction
+
+Two functions build the same nested graph of project objects.
+The check resolves the constructors and compares the expressions with parameters named by position.
+For example, `Client(Address(host, 443))` and `Client(Address(server, 443))` can match.
+It skips computed arguments, unpacking and unknown constructors. Consider a named constructor for a recurring configuration.
+
+## manual-dispatch
+
+Two functions map the same string keys to the same project functions.
+Each switch must call at least two different functions. Each branch returns a call with the same positional names.
+The check accepts consecutive returns under `if`, an `if` chain or a `match`.
+It skips default products, guarded cases and keyword arguments.
+Keep the original behavior for an unknown key when sharing a dispatch table.
+
+## change-coupling
+
+Two top-level functions in different modules have a resolved reference between them.
+Git names both functions in at least three commits within the configured `history.months` period.
+The shared commits must account for at least 75% of the counted commits for each function.
+
+- The check uses the function names in Git diff hunk headers. It counts each function once per commit.
+- It skips merges and changes to more than five Python files in the history scan.
+- It needs a complete scan and available [history](#history). It follows file renames.
+- Git can omit a function name or name a nearby function. Renaming a function can lose earlier matches.
+- The general history note counts files. The diagnostic counts named functions, so these totals can differ.
+
+The warning points to the current reference. Inspect the shared changes before moving code.
 
 ## repeated-traversal
 

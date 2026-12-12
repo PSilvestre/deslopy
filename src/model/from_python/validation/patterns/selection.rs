@@ -16,14 +16,21 @@ pub(super) fn switch(
 ) -> Option<(Pattern, String)> {
     let constructors = rules.contains(&Smell::ConstructorFamily);
     let backends = rules.contains(&Smell::RepeatedBackend);
-    if !(constructors || backends) {
+    let dispatch = rules.contains(&Smell::ManualDispatch);
+    if !(constructors || backends || dispatch) {
         return None;
     }
     let arms = arms(body, index)?;
     if constructors && let Some(pair) = family(&arms, items, resolver) {
         return Some(pair);
     }
-    backends.then(|| backend(&arms, file, items, resolver)).flatten()
+    if backends && let Some(pair) = backend(&arms, file, items, resolver) {
+        return Some(pair);
+    }
+    if !dispatch {
+        return None;
+    }
+    Some((table(&arms, items, resolver)?, String::new()))
 }
 
 /// The kind and constructor in each arm must agree, for example CSV and `CsvReader`.
@@ -168,4 +175,29 @@ fn product(
     let (prefix, role) = product.split_at_checked(kind.len())?;
     (!kind.is_empty() && prefix.eq_ignore_ascii_case(&kind) && role.starts_with(char::is_uppercase))
         .then(|| ((member, kind), role.to_owned()))
+}
+
+/// Only the target function changes between arms. A table must preserve every argument.
+fn table(arms: &[Arm<'_>], items: &[Item], resolver: &Resolver<'_, '_>) -> Option<Pattern> {
+    let mut table = BTreeMap::new();
+    let mut common = None;
+    for &(subject, value, body) in arms {
+        let key = value.as_string_literal_expr()?.value.to_str();
+        let call = returned(body)?;
+        name(&call.func)?;
+        let target = resolver.single(&call.func)?;
+        let args = call.arguments.args.iter().map(name).collect::<Option<Vec<_>>>()?;
+        let signature = (name(subject)?, args);
+        if !call.arguments.keywords.is_empty()
+            || items[target.index()].kind != ItemKind::Function
+            || items[target.index()].parent.is_some()
+            || common.as_ref().is_some_and(|s| s != &signature)
+            || table.insert(format!("{key:?}"), target).is_some()
+        {
+            return None;
+        }
+        common = Some(signature);
+    }
+    let first = table.values().next()?;
+    table.values().any(|v| v != first).then_some(Pattern::Dispatch(table))
 }
