@@ -1,9 +1,9 @@
 //! Reachability between module definitions. A reference to a member reaches its class.
 
-use ruff_python_ast::{CmpOp, Expr, Stmt};
+use ruff_python_ast::{CmpOp, Expr, Stmt, helpers::resolve_imported_module_path};
 
 use super::{BTreeSet, Graph, HashSet, ItemId, ItemKind, Model, Origin, Paths, Report};
-use crate::model::Finding;
+use crate::model::{Finding, from_python::definitions::decorated};
 
 #[derive(Default)]
 pub(super) struct Application {
@@ -26,6 +26,26 @@ impl Application {
     }
 
     pub(super) fn module(&mut self, body: &[Stmt], origin: &Origin, package: bool) {
+        for stmt in body {
+            match stmt {
+                // Plugin systems find implementations by the name of the hook specification.
+                Stmt::FunctionDef(f) if decorated(&f.decorator_list, "hookspec") => {
+                    self.literal(&f.name);
+                }
+                Stmt::ImportFrom(i) if i.names.iter().any(|alias| alias.name.as_str() == "*") => {
+                    let mut path: Vec<_> = origin.name.split('.').map(str::to_owned).collect();
+                    if package {
+                        path.push("__init__".into());
+                    }
+                    if let Some(module) =
+                        resolve_imported_module_path(i.level, i.module.as_deref(), Some(&path))
+                    {
+                        self.literal(&module);
+                    }
+                }
+                _ => {}
+            }
+        }
         if package {
             self.packages.insert(origin.name.clone());
         }
@@ -38,6 +58,15 @@ impl Application {
         if name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | ':')) {
             self.literals.insert(name.replace(':', "."));
         }
+    }
+
+    pub(super) fn exposed(&self, module: &str, name: &str) -> bool {
+        let key = format!("{module}.{name}");
+        self.entries.contains(&key)
+            || self.plugins.contains(module)
+            || self.literals.contains(module)
+            || self.literals.contains(name)
+            || self.literals.contains(&key)
     }
 
     fn eligible(&self, model: &Model, mut candidates: BTreeSet<ItemId>) -> BTreeSet<ItemId> {
@@ -56,12 +85,7 @@ impl Application {
             let scope = self.package(&module);
             let launched = packages.contains(scope)
                 || scope.match_indices('.').any(|(i, _)| packages.contains(&scope[..i]));
-            launched
-                && !entry(id)
-                && !self.plugins.contains(&module)
-                && !self.literals.contains(&module)
-                && !self.literals.contains(&item.name)
-                && !self.literals.contains(&model.qualified(id))
+            launched && !self.exposed(&module, &item.name)
         });
         candidates
     }

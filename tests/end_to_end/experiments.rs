@@ -604,3 +604,125 @@ fn a_package_script_only_enables_its_own_package_and_children() {
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!(hits[0]["file"], "cli/archive.py");
 }
+
+const TEST_ONLY: [&str; 1] = ["test-only-function"];
+
+#[test]
+fn test_only_functions_need_resolved_calls_and_a_complete_scan() {
+    let root = project("clean", None, "test-only-functions");
+    fs::write(root.join("other.py"), "def snapshot(): pass\n").unwrap();
+    fs::write(
+        root.join("service.py"),
+        "def snapshot(): return str(1)\ndef imported(): pass\ndef shadowed(): pass\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("test_output.py"),
+        "from service import snapshot as render, imported, shadowed\n\
+         import service as api\n\
+         assert render() != 'snapshot'\n\
+         api.snapshot()\n\
+         callback = imported\n\
+         def test_local(shadowed): shadowed()\n",
+    )
+    .unwrap();
+    assert_eq!(chosen_findings(&root, &TEST_ONLY), [] as [serde_json::Value; 0]);
+    choose_rules(&root, &TEST_ONLY);
+    let hits = chosen_findings(&root, &TEST_ONLY);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["key"], "service.snapshot");
+    assert_eq!(hits[0]["level"], "warning");
+    let notes = hits[0]["notes"].to_string();
+    assert!(notes.contains("test_output.py:3") && notes.contains("test_output.py:4"), "{notes}");
+    fs::write(root.join("broken.py"), "if :").unwrap();
+    assert_eq!(chosen_findings(&root, &TEST_ONLY), [] as [serde_json::Value; 0]);
+}
+
+#[test]
+fn test_only_functions_exclude_production_uses_and_external_interfaces() {
+    let root = project("clean", None, "test-only-exclusions");
+    let pkg = root.join("pkg");
+    fs::create_dir(&pkg).unwrap();
+    fs::write(pkg.join("extra.py"), "def exported(): pass\n").unwrap();
+    fs::write(
+        pkg.join("__init__.py"),
+        "from .api import exposed\nfrom .extra import *\ndef public(): pass\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("api.py"),
+        r#"
+__all__ = ["listed"]
+def listed(): pass
+def exposed(): pass
+def run(): pass
+def click(): pass
+def worker(): pass
+def active(): pass
+def callback(): pass
+def dynamic(): pass
+def uncertain(): pass
+def forwarded(): pass
+def configure(): pass
+def _private(): pass
+def helper(): pass
+class Client:
+    def request(self): pass
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("main.py"),
+        r#"
+from pkg.api import active as start, callback, forwarded as external
+import pkg.api as api
+start()
+registry = [callback]
+getattr(api, "dynamic")()
+def handle(client): client.uncertain()
+@hookspec(firstresult=True)
+def configure(): pass
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("test_api.py"),
+        "from pkg import api, public, extra
+public()
+extra.exported()
+api.listed()
+api.exposed()
+api.run()
+api.click()
+api.worker()
+api.active()
+api.callback()
+api.dynamic()
+api.uncertain()
+api.forwarded()
+api.configure()
+api._private()
+api.Client().request()
+api.helper()
+",
+    )
+    .unwrap();
+    fs::write(
+        root.join("pyproject.toml"),
+        r#"
+[project.scripts]
+run = "pkg.api:run"
+[project.gui-scripts]
+click = "pkg.api:click"
+[project.entry-points.plugins]
+worker = "pkg.api:worker"
+[tool.deslopy.lints]
+test-only-function = "error"
+"#,
+    )
+    .unwrap();
+    let hits = chosen_findings(&root, &TEST_ONLY);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["key"], "pkg.api.helper");
+    assert_eq!(hits[0]["level"], "error");
+}

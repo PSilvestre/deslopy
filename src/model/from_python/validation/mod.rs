@@ -439,54 +439,6 @@ impl Seen {
         }
     }
 
-    pub(super) fn test_uses(&mut self, body: &[Stmt], resolver: &Resolver<'_, '_>) {
-        if !self.tracks_names() {
-            return;
-        }
-        // A test can import a private function under a public name.
-        let mut aliases = HashSet::new();
-        for statement in super::definitions::statements(body) {
-            if self.paths_enabled() {
-                paths::imports(statement, &mut self.tested);
-            }
-            if let Stmt::ImportFrom(import) = statement {
-                for alias in &import.names {
-                    if self.review_calls || self.paths_enabled() {
-                        self.tested.insert(alias.name.to_string());
-                    }
-                    aliases.extend(alias.asname.as_deref());
-                }
-            }
-        }
-        any_over_body(body, |expr| {
-            if let Expr::StringLiteral(s) = expr {
-                self.outside_use(s.value.to_str());
-            } else if matches!(expr, Expr::Name(_) | Expr::Attribute(_))
-                && let Some(name) = last_name(expr)
-            {
-                // Use a conservative name match. Resolving every public name loads the full test suite.
-                if self.review_calls || self.paths_enabled() {
-                    self.tested.insert(name.to_owned());
-                }
-                if !self.checks.contains(&Smell::UnusedReturn)
-                    || (!name.starts_with('_') && !aliases.contains(name))
-                {
-                    return false;
-                }
-                let items = resolver.items(expr);
-                if items.is_empty() {
-                    self.outside_use(name);
-                }
-                for item in items {
-                    if let Some(signature) = self.signatures.get_mut(&item) {
-                        signature.private_result = None;
-                    }
-                }
-            }
-            false
-        });
-    }
-
     pub(super) fn settle(
         mut self,
         model: &Model,

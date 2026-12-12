@@ -195,13 +195,13 @@ impl<'a, 'db> Resolver<'a, 'db> {
         .is_some_and(|names| names.iter().any(|entry| entry == name))
     }
 
-    /// An initializer exports imports. Other modules export the names in `__all__`.
-    pub(super) fn imported(&self, import: &StmtImportFrom, package: bool) -> Vec<ItemId> {
+    /// Resolve all imports or only the names in `__all__`.
+    pub(super) fn imported(&self, import: &StmtImportFrom, all: bool) -> Vec<ItemId> {
         let names = import
             .names
             .iter()
             .filter(|alias| {
-                package || self.public(alias.asname.as_ref().unwrap_or(&alias.name).as_str())
+                all || self.public(alias.asname.as_ref().unwrap_or(&alias.name).as_str())
             })
             .flat_map(|alias| {
                 let resolution = ImportAliasResolution::ResolveAliases;

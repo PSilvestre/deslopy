@@ -67,6 +67,7 @@ Enable the [experimental project checks](docs/lints.md#unreachable-subsystem) in
 ```toml
 [tool.deslopy.lints]
 unreachable-subsystem = "warn"
+test-only-function = "warn"
 collapsible-abstraction = "warn"
 deletion-candidate = "warn"
 forwarding-chain = "warn"
@@ -74,7 +75,7 @@ forwarding-chain = "warn"
 
 Run `deslopy --full` to review the groups and callers. Set a rule to `"error"` to fail the check.
 Use `unreachable-subsystem` only in applications where you know the entry points.
-It can flag a library API that another project calls.
+Both `unreachable-subsystem` and [`test-only-function`](docs/lints.md#test-only-function) can flag a library API that another project calls.
 
 The experimental `fix` command tests changes in temporary copies and prints a patch.
 It leaves the checkout unchanged. By default, it tries [redundant conversions](docs/lints.md#redundant-conversion).
@@ -217,6 +218,7 @@ Coding agents, in `AGENTS.md`:
 | `duplicate-policy` | Functions in separate modules repeat the same decision. | warn |
 | `redundant-conversion` | A list or tuple constructor repeats a conversion. | warn |
 | `unreachable-subsystem` | No known application entry point reaches a group of related definitions. | off |
+| `test-only-function` | Only tests call a public function in this project. | off |
 | `collapsible-abstraction` | One client can bypass a forwarding class or a factory and its private interface. | off |
 | `deletion-candidate` | A private function, method, class or module has no known production use. | off |
 | `forwarding-chain` | At least two private functions pass the same arguments to the next layer. | off |

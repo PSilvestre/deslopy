@@ -4,7 +4,7 @@
 //! directory that is not a package itself. The first part of a name is a
 //! package. Test code (`tests`, `test_*`, `*_test`, `conftest`, and what a
 //! directory of these names holds, `src` or not) is laid out like other
-//! code, and has neither items nor references: its clock calls and possible uses of private results count.
+//! code. Its calls can provide evidence for lints but never create production references.
 
 mod clocks;
 mod db;
@@ -118,13 +118,14 @@ pub(crate) fn build(
     model.references = found.references;
     model.wrappers = wrappers::settle(found.candidates, &functions);
     let subclasses = inherit::below(&model.bases);
+    found.seen.test_targets(&model);
     for &(file, id, node) in &tests {
         let origin = Origin { name: model.tree.display(node), node, file: id };
         let parsed = db.parsed(file);
         let body = &parsed.syntax().body;
         let semantic = db.semantic(file);
         let resolver = Resolver::new(&semantic, &sites, &values, &outside);
-        found.seen.test_uses(body, &resolver);
+        found.seen.test_uses(body, id, &resolver);
         model.findings.extend(clocks::find(&semantic, &project, body, &origin));
     }
     model.findings.extend(found.switches.settle(&model, &subclasses));

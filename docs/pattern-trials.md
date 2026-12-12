@@ -470,3 +470,28 @@ Restricting launchers to their own package trees and protecting special names re
 The groups covered 1,790 definition lines. Library APIs in Pillow and Werkzeug show why these counts require review.
 The abstraction check had no matches. Its end-to-end tests cover forwarding classes, factories and a private protocol.
 All earlier diagnostics stayed the same. Keep both rules off by default.
+
+### Public functions called by tests
+
+I added `--warn test-only-function` to the same 12 replays. The five rules together gave these results.
+
+| Project | Flagged definitions | Removed definitions | Matches | Matched lines | Removed lines |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| pytest | 10 | 10 | 5 | 48 | 73 |
+| tinygrad | 0 | 7 | 0 | 0 | 36 |
+| Application A | 1 | 33 | 0 | 0 | 361 |
+| Application B | 2 | 19 | 2 | 4 | 100 |
+| Total | 13 | 69 | 7 | 52 | 570 |
+
+The new check matched four more removals, including `generic_path` and `repr_pythonversion` in pytest.
+Pooled precision rose from 37.5% to 53.8%. Recall rose from 4.3% to 10.1%.
+These scores measure agreement with historical edits. The sample informed the rule design.
+
+I also scanned Click, Flask and pytest with their tests.
+Three pytest hooks appeared because the plugin manager calls them by name.
+Protecting names declared with `@hookspec` removed those findings.
+Two findings remained in pytest, two in Click and none in Flask.
+Click exposes functions for external callers, including `add_completion_class`. Keep the rule off by default.
+
+The 44 project samples produced 50 new warnings. Application B accounted for 43, including 33 in one directory tree.
+Some samples omit tests or project metadata. All previous default diagnostics stayed the same.

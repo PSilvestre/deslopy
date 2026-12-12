@@ -78,8 +78,8 @@ into a model of packages, modules, things and references, and deslop-please's ru
   interface.
 - Forwarders and accessors, properties and lambdas included, add nothing. deslopy sees through
   them.
-- Test code (`tests`, `test_*`, `*_test`, `conftest`) has no things and uses nothing. The layout
-  lints count it.
+- Test code (`tests`, `test_*`, `*_test`, `conftest`) adds no production definitions or references.
+  The layout checks count test files. Some checks use test calls separately.
 
 ## History
 
@@ -513,6 +513,31 @@ main → current → shared
 ```
 
 The report groups `old` and `helper`. The path from `main` keeps `shared` out of the group.
+
+## test-only-function
+
+This experimental check defaults to off. It needs a complete scan.
+It reports a public module function when ty resolves a test call and finds no production reference.
+The warning points to the definition and lists the test calls. Imports and name matches alone cannot trigger it.
+
+```python
+# report.py
+def format_total(total):
+    return f"Total {total}"
+
+# tests/test_report.py
+from report import format_total as render
+
+def test_total():
+    assert render(3) == "Total 3"
+```
+
+A production call or callback keeps `format_total` out of the report.
+The check skips methods, decorated functions, package initializers and functions with nonliteral defaults.
+It protects explicit imports, top-level wildcard imports, `__all__` exports, project entry points and names declared with `@hookspec`.
+A literal name or a call on an unknown receiver can also hide a finding.
+
+Check for external users and dynamic calls. If the function only helps tests, consider moving it into the test suite.
 
 ## collapsible-abstraction
 

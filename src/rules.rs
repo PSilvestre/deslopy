@@ -105,6 +105,8 @@ rules! {
         => TimeInTest, "it uses the clock at", "let the code tell the test its timing: give it something to wait on that says the work is done, or a clock that the test sets";
     UnreachableSubsystem, "unreachable-subsystem", Off, "Application entry points do not reach a group of related definitions"
         select UnreachableSubsystem, "the other definitions are at", "check external users, dynamic imports and plugin registration before removing this group";
+    TestOnlyFunction, "test-only-function", Off, "Only tests call a public function in this project"
+        select TestOnlyFunction, "tests call it at", "check external callers before moving a helper into the test suite";
     CollapsibleAbstraction, "collapsible-abstraction", Off, "One client can bypass a forwarding class or a factory and its private interface"
         select CollapsibleAbstraction, "the other sites are at", "call the target directly if this layer has no separate contract";
     DeletionCandidate, "deletion-candidate", Off, "A private function, method, class or module has no known production use"

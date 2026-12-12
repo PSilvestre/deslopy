@@ -5,7 +5,9 @@ mod collapse;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ruff_python_ast::{Expr, Stmt, StmtClassDef, StmtFunctionDef};
+use ruff_python_ast::{
+    Expr, ExprCall, Stmt, StmtClassDef, StmtFunctionDef, helpers::any_over_body,
+};
 use ruff_text_size::{Ranged, TextRange};
 
 use super::{
@@ -14,7 +16,7 @@ use super::{
 };
 use crate::model::from_python::{
     Origin,
-    definitions::{Defined, statements},
+    definitions::{Defined, last_name, statements},
 };
 
 #[derive(Default)]
@@ -24,6 +26,9 @@ pub(super) struct Paths {
     collapse: collapse::Layers,
     modules: HashMap<NodeId, Finding>,
     imports: HashSet<String>,
+    imported: HashSet<ItemId>,
+    test_names: HashSet<String>,
+    test_calls: HashMap<ItemId, BTreeSet<(FileId, u32)>>,
     pub(super) uncertain_classes: HashSet<ItemId>,
     mentions: HashSet<String>,
 }
@@ -43,7 +48,7 @@ fn names(path: &str, set: &mut HashSet<String>) {
     set.extend(path.split(['.', ':']).map(str::trim).filter(|s| private(s)).map(str::to_owned));
 }
 
-pub(super) fn imports(stmt: &Stmt, set: &mut HashSet<String>) {
+fn imports(stmt: &Stmt, set: &mut HashSet<String>) {
     let aliases = match stmt {
         Stmt::Import(import) => &import.names,
         Stmt::ImportFrom(import) => {
@@ -94,17 +99,99 @@ impl Paths {
         names(path, &mut self.mentions);
     }
 
+    fn test_call(
+        &mut self,
+        call: &ExprCall,
+        file: FileId,
+        aliases: &HashSet<&str>,
+        resolver: &Resolver<'_, '_>,
+    ) {
+        if !self.test_calls.is_empty()
+            && let Some(name) = last_name(&call.func)
+            && (self.test_names.contains(name) || aliases.contains(name))
+            && let Some(id) = resolver.single(&call.func)
+            && let Some(sites) = self.test_calls.get_mut(&id)
+        {
+            sites.insert((file, resolver.line(call)));
+        }
+    }
+
+    fn collect(
+        &mut self,
+        body: &[Stmt],
+        resolver: &Resolver<'_, '_>,
+        origin: &Origin,
+        definitions: &HashMap<ItemId, Defined>,
+        package: bool,
+        checks: &Checks,
+    ) {
+        let application = checks.contains(&Smell::UnreachableSubsystem);
+        let tests = checks.contains(&Smell::TestOnlyFunction);
+        let collapse = checks.contains(&Smell::CollapsibleAbstraction);
+        let classes = application || collapse || checks.contains(&Smell::DeletionCandidate);
+        let public = application || tests;
+        if classes || tests {
+            self.module(body, origin, resolver, package, tests);
+        }
+        let function = |stmt: &Stmt, method: bool| {
+            let f = stmt.as_function_def_stmt()?;
+            if ((!public || method) && !private(&f.name))
+                || !plain_function(f)
+                || super::super::definitions::dunder(&f.name)
+            {
+                return None;
+            }
+            if method
+                && (f.name.starts_with("__") || f.name.ends_with('_') || !reductions::eligible(f))
+            {
+                return None;
+            }
+            let id = resolver.defined(f.name.start())?;
+            (definitions.get(&id)?.times == 1).then_some(id)
+        };
+        for stmt in body {
+            if let Some(id) = function(stmt, false) {
+                self.record(id, stmt, origin.file, resolver, true);
+            } else if let Stmt::ClassDef(c) = stmt
+                && classes
+                && plain_class(c)
+            {
+                if (application || collapse || private(&c.name))
+                    && c.body.iter().all(definitions_only)
+                    && let Some(id) = resolver.defined(c.name.start())
+                {
+                    self.record(id, stmt, origin.file, resolver, false);
+                    if collapse {
+                        self.collapse.record(id, c, resolver);
+                    }
+                }
+                for method in &c.body {
+                    if let Some(id) = function(method, true) {
+                        self.record(id, method, origin.file, resolver, false);
+                    }
+                }
+            }
+        }
+    }
+
     fn module(
         &mut self,
         body: &[Stmt],
         origin: &Origin,
         resolver: &Resolver<'_, '_>,
         package: bool,
+        tests: bool,
     ) {
         self.application.module(body, origin, package);
         let mut classes = HashSet::new();
         for stmt in statements(body) {
             imports(stmt, &mut self.imports);
+            if tests
+                && !package
+                && let Stmt::ImportFrom(import) = stmt
+            {
+                self.imported.extend(resolver.imported(import, true));
+            }
             if let Stmt::ClassDef(c) = stmt
                 && let Some(id) = resolver.defined(c.name.start())
                 && !classes.insert(id)
@@ -180,55 +267,115 @@ impl Seen {
         if !self.paths_enabled() {
             return;
         }
-        let application = self.checks.contains(&Smell::UnreachableSubsystem);
-        let collapse = self.checks.contains(&Smell::CollapsibleAbstraction);
-        let classes = application || collapse || self.checks.contains(&Smell::DeletionCandidate);
-        if classes {
-            self.paths.module(body, origin, resolver, package);
+        self.paths.collect(body, resolver, origin, definitions, package, &self.checks);
+    }
+
+    /// Select candidates before reading tests. Only production uses can rule out a test helper.
+    pub(in crate::model::from_python) fn test_targets(&mut self, model: &Model) {
+        if !model.complete || !self.checks.contains(&Smell::TestOnlyFunction) {
+            return;
         }
-        let function = |stmt: &Stmt, method: bool| {
-            let f = stmt.as_function_def_stmt()?;
-            if ((!application || method) && !private(&f.name))
-                || !plain_function(f)
-                || super::super::definitions::dunder(&f.name)
+        let paths = &mut self.paths;
+        let mut used = std::mem::take(&mut paths.imported);
+        used.extend(model.references.iter().map(|r| r.item));
+        for (&id, def) in &paths.definitions {
+            let item = &model.items[id.index()];
+            if item.kind == ItemKind::Function
+                && item.parent.is_none()
+                && !item.name.starts_with('_')
+                && !used.contains(&id)
+                && !model.files[def.at.0.index()].path.ends_with("__init__.py")
+                && !paths.application.exposed(&model.tree.display(item.owner), &item.name)
             {
-                return None;
-            }
-            if method
-                && (f.name.starts_with("__") || f.name.ends_with('_') || !reductions::eligible(f))
-            {
-                return None;
-            }
-            let id = resolver.defined(f.name.start())?;
-            (definitions.get(&id)?.times == 1).then_some(id)
-        };
-        for stmt in body {
-            if let Some(id) = function(stmt, false) {
-                self.paths.record(id, stmt, origin.file, resolver, true);
-            } else if let Stmt::ClassDef(c) = stmt
-                && classes
-                && plain_class(c)
-            {
-                if (application || collapse || private(&c.name))
-                    && c.body.iter().all(definitions_only)
-                    && let Some(id) = resolver.defined(c.name.start())
-                {
-                    self.paths.record(id, stmt, origin.file, resolver, false);
-                    if collapse {
-                        self.paths.collapse.record(id, c, resolver);
-                    }
-                }
-                for method in &c.body {
-                    if let Some(id) = function(method, true) {
-                        self.paths.record(id, method, origin.file, resolver, false);
-                    }
-                }
+                paths.test_names.insert(item.name.clone());
+                paths.test_calls.insert(id, BTreeSet::new());
             }
         }
     }
 
+    pub(in crate::model::from_python) fn test_uses(
+        &mut self,
+        body: &[Stmt],
+        file: FileId,
+        resolver: &Resolver<'_, '_>,
+    ) {
+        if !self.tracks_names() {
+            return;
+        }
+        let names = self.review_calls || self.paths_enabled();
+        // A test can import a private function under a public name.
+        let mut aliases = HashSet::new();
+        for statement in statements(body) {
+            if self.paths_enabled() {
+                imports(statement, &mut self.tested);
+            }
+            if let Stmt::ImportFrom(import) = statement {
+                for alias in &import.names {
+                    if names {
+                        self.tested.insert(alias.name.to_string());
+                    }
+                    aliases.extend(alias.asname.as_deref());
+                }
+            }
+        }
+        any_over_body(body, |expr| {
+            if let Expr::Call(call) = expr {
+                self.paths.test_call(call, file, &aliases, resolver);
+            } else if let Expr::StringLiteral(s) = expr {
+                self.outside_use(s.value.to_str());
+            } else if matches!(expr, Expr::Name(_) | Expr::Attribute(_))
+                && let Some(name) = last_name(expr)
+            {
+                // Use a conservative name match. Resolving every public name loads the full test suite.
+                if names {
+                    self.tested.insert(name.to_owned());
+                }
+                if !self.checks.contains(&Smell::UnusedReturn)
+                    || (!name.starts_with('_') && !aliases.contains(name))
+                {
+                    return false;
+                }
+                let items = resolver.items(expr);
+                if items.is_empty() {
+                    self.outside_use(name);
+                }
+                for item in items {
+                    if let Some(signature) = self.signatures.get_mut(&item) {
+                        signature.private_result = None;
+                    }
+                }
+            }
+            false
+        });
+    }
+
+    fn test_only_functions(&self, model: &Model, fixed: &HashSet<ItemId>) -> Vec<Finding> {
+        let mut hits = Vec::new();
+        for (&id, sites) in &self.paths.test_calls {
+            if sites.is_empty() || self.protected(model, id, fixed) {
+                continue;
+            }
+            let def = &self.paths.definitions[&id];
+            let key = model.qualified(id);
+            hits.push(Finding {
+                smell: Smell::TestOnlyFunction,
+                message: format!("deslopy found calls to `{key}` only in tests"),
+                key,
+                module: model.items[id.index()].owner,
+                at: def.at,
+                quote: def.quote.clone(),
+                also: sites.iter().copied().collect(),
+                notes: Vec::new(),
+                kinds: Vec::new(),
+            });
+        }
+        hits
+    }
+
     pub(super) fn literal_path(&mut self, name: &str) {
-        if self.checks.contains(&Smell::UnreachableSubsystem) {
+        if self.checks.contains(&Smell::UnreachableSubsystem)
+            || self.checks.contains(&Smell::TestOnlyFunction)
+        {
             self.paths.application.literal(name);
         }
     }
@@ -236,6 +383,7 @@ impl Seen {
     pub(super) fn paths_enabled(&self) -> bool {
         self.checks.contains(&Smell::DeletionCandidate)
             || self.checks.contains(&Smell::ForwardingChain)
+            || self.checks.contains(&Smell::TestOnlyFunction)
             || self.checks.contains(&Smell::UnreachableSubsystem)
             || self.checks.contains(&Smell::CollapsibleAbstraction)
     }
@@ -272,6 +420,7 @@ impl Seen {
         if self.checks.contains(&Smell::UnreachableSubsystem) {
             hits = self.paths.subsystems(model, candidates.clone().collect(), &self.tested);
         }
+        hits.extend(self.test_only_functions(model, fixed));
         if self.checks.contains(&Smell::CollapsibleAbstraction) {
             hits.extend(self.collapsible(model, &candidates.collect(), fixed));
         }
