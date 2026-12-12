@@ -50,7 +50,7 @@ pub(crate) fn build(
     let outside = resolve::outside(project, &root.join("pyproject.toml").display().to_string())?;
     let root = environment::utf8(root)?;
     let mut db = Db::new(&root);
-    let (paths, complete) = db.python_files(&root);
+    let (paths, pages, complete) = db.project_files(&root);
     let layout = Layout::new(&root, &paths);
     let site_packages = db.resolve_from(layout.roots, named)?;
     let required = environment::Required::new(project, &site_packages, db.python_version())?;
@@ -59,7 +59,7 @@ pub(crate) fn build(
     model.readme = super::readme(root.as_std_path(), &mut model.complete);
     let field_checks = validation::field_checks(&checks);
     let mut found = references::Found::new(checks);
-    found.seen.entry_points(project);
+    found.seen.external_uses(project, &pages)?;
     // The non-test files and the test files, each with its id and module.
     let (mut project, mut sources, mut tests) = (HashSet::new(), Vec::new(), Vec::new());
     for (path, (relative, module)) in paths.iter().zip(layout.files) {

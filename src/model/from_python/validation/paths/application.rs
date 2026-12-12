@@ -61,7 +61,10 @@ impl Application {
     }
 
     pub(super) fn exposed(&self, module: &str, name: &str) -> bool {
-        self.literals.contains(name) || self.target(module, name)
+        // A bare method name can come from getattr. A qualified name must include its class.
+        self.literals.contains(name)
+            || name.rsplit_once('.').is_some_and(|(_, method)| self.literals.contains(method))
+            || self.target(module, name)
     }
 
     pub(super) fn target(&self, module: &str, name: &str) -> bool {

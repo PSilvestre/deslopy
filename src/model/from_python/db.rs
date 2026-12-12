@@ -26,6 +26,13 @@ use ty_python_semantic::{
 
 use crate::Error;
 
+fn api_page(root: &SystemPath, path: &SystemPath) -> bool {
+    let relative = path.strip_prefix(root).expect("found below the root");
+    matches!(relative.as_str(), "README.md" | "README.rst")
+        || relative.starts_with("doc")
+        || relative.starts_with("docs")
+}
+
 #[salsa::db]
 #[derive(Clone)]
 pub(super) struct Db {
@@ -64,11 +71,14 @@ impl Db {
         }
     }
 
-    /// Every Python file below `root`, sorted. Like ruff, it skips what
-    /// `.gitignore` and hidden directories hold, and virtual environments.
-    pub(super) fn python_files(&self, root: &SystemPath) -> (Vec<SystemPathBuf>, bool) {
+    /// Python sources and API pages share the same ignore rules and directory walk.
+    pub(super) fn project_files(
+        &self,
+        root: &SystemPath,
+    ) -> (Vec<SystemPathBuf>, Vec<SystemPathBuf>, bool) {
         let complete = AtomicBool::new(true);
         let found = Mutex::new(Vec::new());
+        let pages = Mutex::new(Vec::new());
         self.system.walk_directory(root).standard_filters(true).run(|| {
             Box::new(|entry| {
                 let entry = match entry {
@@ -85,15 +95,20 @@ impl Db {
                 {
                     return WalkState::Skip;
                 }
-                if entry.file_type().is_file() && path.extension() == Some("py") {
-                    found.lock().expect("no walker panics").push(path.to_path_buf());
+                if entry.file_type().is_file() {
+                    let files = match path.extension() {
+                        Some("py") => &found,
+                        Some("md" | "rst") if api_page(root, path) => &pages,
+                        _ => return WalkState::Continue,
+                    };
+                    files.lock().expect("no walker panics").push(path.to_path_buf());
                 }
                 WalkState::Continue
             })
         });
         let mut found = found.into_inner().expect("no walker panics");
         found.sort();
-        (found, complete.into_inner())
+        (found, pages.into_inner().expect("no walker panics"), complete.into_inner())
     }
 
     /// Makes imports resolve from `roots`, the first-party roots, then from

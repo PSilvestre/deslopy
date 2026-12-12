@@ -254,6 +254,14 @@ fn run(options: Options) -> Result<bool, Error> {
         rank(a).cmp(&rank(b)).then_with(|| a.key.cmp(&b.key))
     });
 
+    // Severity comes first. At equal severity the specific compatibility report precedes deletion.
+    if enabled(lint::Lint::DeletionCandidate) && enabled(lint::Lint::CompatShim) {
+        let mut reported = std::collections::HashSet::new();
+        all.retain(|d| {
+            !matches!(d.lint, lint::Lint::CompatShim | lint::Lint::DeletionCandidate)
+                || reported.insert((d.key.clone(), d.location.as_ref().map(|at| at.file.clone())))
+        });
+    }
     if let Some(path) = options.update_baseline {
         if !model.complete {
             return Err(Error::new(format!(

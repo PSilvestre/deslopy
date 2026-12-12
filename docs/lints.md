@@ -514,6 +514,19 @@ main → current → shared
 
 The report groups `old` and `helper`. The path from `main` keeps `shared` out of the group.
 
+### Documented APIs
+
+`unreachable-subsystem`, `test-only-function`, `test-only-method` and `unused-public-method` check explicit API declarations.
+They read Markdown and reStructuredText in `doc/`, `docs/`, `README.md` and `README.rst` at the project root.
+
+- In Markdown, use a mkdocstrings directive such as `::: shop.orders.Cart`.
+- In reStructuredText, use top-level Sphinx directives such as `.. autoclass:: shop.orders.Cart`.
+  The checks also recognize `autofunction`, `automethod`, `py:class`, `py:function`, `py:method` and `currentmodule`.
+
+Use the name from the defining module. A class declaration protects its public methods.
+A declaration for `shop.orders.Cart.total` protects that method alone.
+Examples in code blocks and mentions in prose do not declare an API.
+
 ## test-only-function
 
 This experimental check defaults to off. It needs a complete scan.
@@ -534,7 +547,7 @@ def test_total():
 
 A production call or callback keeps `format_total` out of the report.
 The check skips methods, decorated functions, package initializers and functions with nonliteral defaults.
-It protects explicit imports, top-level wildcard imports, `__all__` exports, project entry points and names declared with `@hookspec`.
+It protects [documented APIs](#documented-apis), explicit imports, top-level wildcard imports, `__all__` exports, project entry points and names declared with `@hookspec`.
 A literal name or a call on an unknown receiver can also hide a finding.
 
 Check for external users and dynamic calls. If the function only helps tests, consider moving it into the test suite.
@@ -564,7 +577,7 @@ def test_contents():
 The check reports `Buffer.snapshot`. Check external callers before moving test logic out of the class.
 
 The check skips decorated methods, inherited contracts, subclasses and classes with known subclasses.
-It protects classes exported through public packages or an explicit module `__all__`.
+It protects [documented APIs](#documented-apis) and classes exported through public packages or an explicit module `__all__`.
 A package path with an underscore-prefixed component is private. Its imports alone do not establish a public API.
 
 Passing a class to a registry can hide callers. Using it in a type annotation or `isinstance` check cannot.
@@ -593,7 +606,7 @@ for node in graph.nodes():
 
 The check reports `Graph.degree`. Adding a reference to `graph.degree`, even as a callback, clears the warning.
 
-The check skips classes with bases, subclasses, decorators or explicit exports.
+The check skips [documented APIs](#documented-apis) and classes with bases, subclasses, decorators or explicit exports.
 It protects protocol methods, decorated methods and names found in tests or unresolved attribute references.
 A computed lookup on a known receiver protects each class in its type.
 If several candidates remain, the check skips the class. External callers and dynamic dispatch can still escape detection.
@@ -641,6 +654,9 @@ The estimate counts each definition once. A whole module report counts every fil
 The check uses names in imports, strings and project entry points to protect possible users.
 A note identifies names that also occur in tests. Unrelated code can use the same name.
 Check dynamic imports, plugin registration, import side effects and external users before you delete code.
+
+If `compat-shim` flags the same definition in the same file, deslopy reports the higher severity.
+At equal severity it reports `compat-shim`. This affects lint reports and baselines. The deletion plan still lists the group.
 
 ### Verify a deletion
 

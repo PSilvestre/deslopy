@@ -2,6 +2,7 @@
 
 mod application;
 mod collapse;
+mod documentation;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -262,16 +263,24 @@ impl Seen {
         }
     }
 
-    pub(in crate::model::from_python) fn entry_points(&mut self, project: &toml::Table) {
-        if self.scope == PathScope::Off {
-            return;
+    pub(in crate::model::from_python) fn external_uses(
+        &mut self,
+        project: &toml::Table,
+        pages: &[ruff_db::system::SystemPathBuf],
+    ) -> Result<(), crate::Error> {
+        if self.scope >= PathScope::Literals {
+            documentation::read(pages, &mut self.paths.application)?;
         }
-        let Some(metadata) = project.get("project") else { return };
-        for section in ["scripts", "gui-scripts", "entry-points"] {
-            if let Some(value) = metadata.get(section) {
-                self.entry_point(value);
+        if self.scope != PathScope::Off
+            && let Some(metadata) = project.get("project")
+        {
+            for section in ["scripts", "gui-scripts", "entry-points"] {
+                if let Some(value) = metadata.get(section) {
+                    self.entry_point(value);
+                }
             }
         }
+        Ok(())
     }
 
     fn entry_point(&mut self, value: &toml::Value) {
@@ -319,7 +328,6 @@ impl Seen {
         exposed
             || below.contains_key(&class)
             || self.unresolved_attributes.contains(name)
-            || app.exposed(&module, name)
             || app.exposed(&module, &item.name)
     }
 

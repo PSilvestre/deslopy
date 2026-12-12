@@ -970,3 +970,120 @@ c.write()
         assert!(all.contains(&one[0]), "{rule}: {all:?}");
     }
 }
+
+#[test]
+fn documented_apis_protect_only_the_named_functions_classes_and_methods() {
+    let root = project("clean", None, "documented-apis");
+    let rules = ["test-only-function", "test-only-method", "unused-public-method"];
+    choose_rules(&root, &rules);
+    for module in ["public", "internal"] {
+        fs::write(
+            root.join(format!("{module}.py")),
+            "
+def preview(): return 1
+class Catalog:
+    def read(self): return []
+    def write(self): return 0
+    def preview(self): return 1
+    def reset(self): return 2
+
+c = Catalog()
+c.read()
+c.write()
+",
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.join("test_catalog.py"),
+        "
+import public
+import internal
+public.preview()
+internal.preview()
+public.Catalog().preview()
+internal.Catalog().preview()
+",
+    )
+    .unwrap();
+    let keys = || {
+        let mut keys: Vec<_> = chosen_findings(&root, &rules)
+            .into_iter()
+            .map(|f| f["key"].as_str().unwrap().to_owned())
+            .collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(keys().len(), 6);
+    let docs = root.join("docs/reference");
+    fs::create_dir_all(&docs).unwrap();
+    fs::write(
+        docs.join("api.md"),
+        "
+::: public.Catalog
+    options:
+      show_root_heading: true
+
+See internal.Catalog and internal.preview.
+
+```markdown
+::: internal.Catalog
+```
+",
+    )
+    .unwrap();
+    fs::write(
+        docs.join("api.rst"),
+        "
+.. currentmodule:: public
+
+.. autofunction:: preview
+
+.. code-block:: rst
+
+    .. autoclass:: internal.Catalog
+",
+    )
+    .unwrap();
+    assert_eq!(keys(), ["internal.Catalog.preview", "internal.Catalog.reset", "internal.preview"]);
+    fs::write(root.join("README.md"), "::: internal.preview\n").unwrap();
+    assert_eq!(keys(), ["internal.Catalog.preview", "internal.Catalog.reset"]);
+    fs::write(root.join("README.md"), "::: internal.Catalog.preview\n").unwrap();
+    assert_eq!(keys(), ["internal.Catalog.reset", "internal.preview"]);
+    fs::write(docs.join("other.rst"), ".. autoclass:: internal.Catalog\n").unwrap();
+    assert_eq!(keys(), ["internal.preview"]);
+}
+
+#[test]
+fn compatibility_and_deletion_keep_the_stronger_report_for_the_same_definition() {
+    let root = project("clean", None, "compat-deletion");
+    fs::write(
+        root.join("one.py"),
+        "
+def _old():
+    '''Deprecated. Use create instead.'''
+    return 1
+
+def _unused(): return 2
+",
+    )
+    .unwrap();
+    fs::write(root.join("two.py"), "def _old(): return 3\n").unwrap();
+    let rules = ["compat-shim", "deletion-candidate"];
+    for (compat, deletion, expected) in [
+        ("error", "warn", "compat-shim"),
+        ("warn", "warn", "compat-shim"),
+        ("warn", "error", "deletion-candidate"),
+        ("off", "warn", "deletion-candidate"),
+    ] {
+        fs::write(root.join("pyproject.toml"), format!(
+            "[tool.deslopy.lints]\ncompat-shim = '{compat}'\ndeletion-candidate = '{deletion}'\n"
+        )).unwrap();
+        let hits = chosen_findings(&root, &rules);
+        assert_eq!(hits.len(), 3, "{hits:?}");
+        assert!(hits.iter().any(|h| h["lint"] == expected && h["key"] == "one._old"));
+        for key in ["one._unused", "two._old"] {
+            assert!(hits.iter().any(|h| h["lint"] == "deletion-candidate" && h["key"] == key));
+        }
+    }
+}

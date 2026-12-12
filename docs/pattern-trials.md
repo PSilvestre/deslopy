@@ -583,3 +583,23 @@ All 108 scans completed. Each warning matched its individual run. Default diagno
 | httpie/cli | [`5b604c37c`](https://github.com/httpie/cli/tree/5b604c37c6c67e18e7c3e9aee6c88a8c22b98345) | pypa/virtualenv | [`5362e107a`](https://github.com/pypa/virtualenv/tree/5362e107aef1e448cbb571badc23d8ceb7fe3632) |
 | Kludex/uvicorn | [`f2f65902f`](https://github.com/Kludex/uvicorn/tree/f2f65902f0b8780bb9e404fb1998a47bc47c64c8) | pypa/wheel | [`f5ccd6db7`](https://github.com/pypa/wheel/tree/f5ccd6db79dd9f1de9497ddb72bc022583a5c51c) |
 | mkdocs/mkdocs | [`286253679`](https://github.com/mkdocs/mkdocs/tree/2862536793b3c67d9d83c33e0dd6d50a791928f8) | python-trio/trio | [`057924cee`](https://github.com/python-trio/trio/tree/057924cee1e93bab18d2a1fb0ccb635d77611633) |
+
+### Documented APIs and duplicate warnings
+
+I repeated the trial with 341 Markdown and reStructuredText files from the same revisions.
+I used the same inputs for the previous build (`3ff8024`) and the new build.
+All 108 scans with the new build completed. Single checks and combined checks agreed.
+
+| Result | Previous | With API declarations and duplicate suppression |
+| --- | ---: | ---: |
+| Experimental warnings | 12 | 5 |
+| Clear cleanups | 3 | 3 |
+| Need a maintainer's decision | 2 | 2 |
+| Documented methods or duplicate reports | 7 | 0 |
+
+Only MkDocs changed. The declarations for `File` and `Files` protected five methods.
+The two `compat-shim` errors remained. The matching `deletion-candidate` warnings disappeared.
+All default reports stayed the same.
+
+The share of clear cleanups rose from 25% to 60% on this sample.
+These examples informed both changes. Test on fresh projects before changing the defaults.
