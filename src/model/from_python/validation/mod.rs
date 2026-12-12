@@ -388,6 +388,14 @@ impl Seen {
             return;
         }
         let Some(answer) = resolver.answer(expr) else { return };
+        // A check can have a different answer on another supported interpreter.
+        if ruff_python_ast::helpers::any_over_expr(expr, |part| {
+            let Expr::Attribute(attr) = part else { return false };
+            matches!(attr.attr.as_str(), "version_info" | "platform" | "implementation")
+                && resolver.module_name(&attr.value) == Some("sys")
+        }) {
+            return;
+        }
         let subject = operands.iter().find_map(|operand| operand.as_name_expr());
         let subject = subject.map(|name| name.id.to_string());
         let (at, written) = ((file, resolver.line(expr)), resolver.written_as(expr));

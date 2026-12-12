@@ -1,3 +1,5 @@
+import sys as runtime
+
 MODE = "fast"
 
 
@@ -17,3 +19,7 @@ def label(name: str | None = None) -> str:
 
 def run() -> None:
     print(scale(2), label(), label("a"))
+
+
+def supports_feature():
+    return runtime.version_info >= (3, 10)

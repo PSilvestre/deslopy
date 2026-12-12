@@ -17,7 +17,15 @@ use crate::model::from_python::{Origin, Source};
 use crate::model::{Finding, Smell};
 
 /// Words by which a comment says code is kept for old callers.
-const SAYS: [&str; 5] = ["backward compat", "backwards compat", "deprecated", "legacy", "shim"];
+const SAYS: [&str; 7] = [
+    "backward compatibility",
+    "backwards compatibility",
+    "backward compat",
+    "backwards compat",
+    "deprecated",
+    "legacy",
+    "shim",
+];
 
 /// The word of [`SAYS`] that `comment` says of the code it is about. Part
 /// of a name, `JAX_LEGACY_PRNG`, is no word. It says it of other code when
@@ -27,7 +35,9 @@ fn says(comment: &str) -> Option<&'static str> {
     let lower = comment.to_ascii_lowercase().replace('-', " ");
     SAYS.into_iter().find(|says| {
         lower.match_indices(says).any(|(at, _)| {
-            let joined = comment[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+            let identifier = |c: char| c.is_alphanumeric() || c == '_';
+            let joined = comment[..at].ends_with(identifier)
+                || comment[at + says.len()..].starts_with(identifier);
             let before = comment[..at].split_whitespace().next_back();
             let owned = before.is_some_and(|word| word.ends_with("'s") || word.ends_with("’s"));
             let (word, after) = comment[at..].split_once(char::is_whitespace).unwrap_or_default();
@@ -54,7 +64,22 @@ pub(super) fn find(
         Definitions { source, names: Vec::new(), found: Vec::new(), marks: Vec::new() };
     definitions.visit_body(body);
     let mut marks = definitions.marks;
+    // Parameter descriptions and change notes can describe a different API.
+    let mut detail = None;
     for comment in comments {
+        let text = comment.text.trim_start();
+        let indent = comment.text.len() - text.len();
+        if text.starts_with(":param ")
+            || text.starts_with(".. versionchanged::")
+            || text.starts_with(".. versionadded::")
+        {
+            detail = Some(indent);
+            continue;
+        }
+        if detail.is_some_and(|start| indent > start) && !text.starts_with('#') {
+            continue;
+        }
+        detail = None;
         if let Some(says) = says(&comment.text) {
             marks.push((comment.at, format!("a comment says \"{says}\"")));
         }

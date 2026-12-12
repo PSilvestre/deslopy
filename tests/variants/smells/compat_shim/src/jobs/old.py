@@ -17,3 +17,20 @@ def capsule(array: object) -> object:
     # Ask for the legacy DLPack capsule, in JAX's legacy spelling, with JAX_LEGACY_PRNG off: the
     # words of others.
     return array
+
+
+def command(deprecated: bool = False):
+    """Make a command.
+
+    :param deprecated: Tell callers
+        that the command is deprecated.
+
+    .. versionchanged:: 2.0
+        Added the ``deprecated`` option.
+    """
+    return deprecated
+
+
+def load_shimmer():
+    """Read the shimmer settings."""
+    return {}
