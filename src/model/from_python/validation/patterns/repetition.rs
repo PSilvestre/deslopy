@@ -27,26 +27,33 @@ pub(super) fn read(
     file: FileId,
     resolver: &Resolver<'_, '_>,
 ) -> Vec<(Pattern, TextRange)> {
-    use Smell::{
-        RepeatedCleanup, RepeatedConstruction, RepeatedDefault, RepeatedErrorTranslation,
-        RepeatedTransaction, ScatteredInvariant, UnpackedObject,
-    };
-    if ![
-        RepeatedCleanup,
-        RepeatedErrorTranslation,
-        UnpackedObject,
-        RepeatedDefault,
-        ScatteredInvariant,
-        RepeatedTransaction,
-        RepeatedConstruction,
-    ]
-    .iter()
-    .any(|rule| rules.contains(rule))
-    {
+    let nested = rules.iter().any(|rule| {
+        matches!(
+            rule,
+            Smell::RepeatedCleanup
+                | Smell::RepeatedErrorTranslation
+                | Smell::UnpackedObject
+                | Smell::RepeatedDefault
+                | Smell::RepeatedTransaction
+                | Smell::RepeatedConstruction
+        )
+    });
+    let invariants = rules.contains(&Smell::ScatteredInvariant);
+    if !nested && !invariants {
         return Vec::new();
     }
     let mut scan = Scan { matches: Vec::new(), rules, caller, items, file, function, resolver };
-    scan.visit_body(&function.body);
+    for stmt in &function.body {
+        if invariants
+            && let Stmt::If(branch) = stmt
+            && let Some(pattern) = guards::invariant(branch, resolver, items)
+        {
+            scan.matches.push((pattern, stmt.range()));
+        }
+        if nested {
+            scan.visit_stmt(stmt);
+        }
+    }
     scan.matches
 }
 
@@ -55,25 +62,20 @@ impl<'ast> SourceOrderVisitor<'ast> for Scan<'_, '_, '_> {
         if matches!(stmt, Stmt::FunctionDef(_) | Stmt::ClassDef(_)) {
             return;
         }
-        if let Stmt::If(branch) = stmt {
-            if self.rules.contains(&Smell::RepeatedCleanup)
-                && let Some(class) = self.items[self.caller.index()].parent
-                && let Some(owner) = receiver(self.function)
-                && let Some(pattern) = guards::cleanup(branch, class, owner.name.as_str())
-            {
-                self.matches.push((pattern, stmt.range()));
-            }
-            if self.rules.contains(&Smell::ScatteredInvariant)
-                && let Some(pattern) = guards::invariant(branch, self.resolver, self.items)
-            {
-                self.matches.push((pattern, stmt.range()));
-            }
+        if let Stmt::If(branch) = stmt
+            && self.rules.contains(&Smell::RepeatedCleanup)
+            && let Some(class) = self.items[self.caller.index()].parent
+            && let Some(owner) = receiver(self.function)
+            && let Some(pattern) = guards::cleanup(branch, class, owner, self.resolver)
+        {
+            self.matches.push((pattern, stmt.range()));
         }
         if let Stmt::Try(block) = stmt
             && !block.is_star
         {
             if self.rules.contains(&Smell::RepeatedErrorTranslation)
-                && let Some((pattern, at)) = guards::translation(block, self.file)
+                && let Some((pattern, at)) =
+                    guards::translation(block, self.file, self.function, self.resolver)
             {
                 self.matches.push((pattern, at.range()));
             }

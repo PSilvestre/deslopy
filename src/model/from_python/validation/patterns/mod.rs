@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ruff_python_ast::{Expr, ExprCall, Stmt, StmtFunctionDef};
 
-use super::Resolver;
+use super::{Resolver, Slot};
 use crate::model::{Checks, FileId, Finding, Item, ItemId, Model, Smell};
 use ruff_text_size::{Ranged, TextRange};
 
@@ -42,7 +42,7 @@ pub(in crate::model::from_python) fn field_checks(checks: &Checks) -> Vec<Check>
 enum Pattern {
     Cleanup(ItemId, String, String),
     Translation(FileId, String, String),
-    Unpacked(ItemId, ItemId, Vec<(String, String)>),
+    Unpacked(ItemId, ItemId, Vec<(Slot, String)>),
     Default(ItemId, String),
     Invariant(ItemId, String, String),
     Transaction(ItemId, String),
@@ -136,13 +136,29 @@ impl Patterns {
         }
     }
 
-    pub(super) fn findings(self, model: &Model) -> Vec<Finding> {
+    pub(super) fn findings(
+        self,
+        model: &Model,
+        required_calls: impl Fn(ItemId, &[(Slot, String)]) -> Option<usize>,
+    ) -> Vec<Finding> {
         self.0
             .into_iter()
             .filter_map(|(pattern, sites)| {
                 let count = sites.values().map(|s| 1 + s.other.len()).sum::<usize>();
                 if count < 2 || (matches!(pattern, Pattern::Default(..)) && count < 3) {
                     return None;
+                }
+                if let Pattern::Unpacked(target, class, ref fields) = pattern {
+                    let module = model.items[target.index()].owner;
+                    if required_calls(target, fields)? != count
+                        || (module != model.items[class.index()].owner
+                            && !model
+                                .references
+                                .iter()
+                                .any(|r| r.from == module && r.item == class))
+                    {
+                        return None;
+                    }
                 }
                 if matches!(pattern, Pattern::Policy(_) | Pattern::Invariant(..)) {
                     let mut modules = sites.keys().map(|id| model.items[id.index()].owner);
@@ -202,11 +218,11 @@ impl Pattern {
             Pattern::Unpacked(target, class, fields) => {
                 let fields = fields
                     .iter()
-                    .map(
-                        |(slot, field)| {
-                            if slot == field { field.clone() } else { format!("{slot}={field}") }
-                        },
-                    )
+                    .map(|(slot, field)| match slot {
+                        Slot::At(i) => format!("#{}={field}", i + 1),
+                        Slot::Named(name) if name == field => field.clone(),
+                        Slot::Named(name) => format!("{name}={field}"),
+                    })
                     .collect::<Vec<_>>()
                     .join(", ");
                 (

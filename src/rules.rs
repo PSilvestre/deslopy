@@ -144,7 +144,7 @@ rules! {
     RepeatedErrorTranslation, "repeated-error-translation", Off, "Several handlers translate the same exception in the same way"
         select RepeatedErrorTranslation, "related sites are at", "share the translation if the callers need the same error and cause";
     UnpackedObject, "unpacked-object", Off, "Several calls pass the same fields of one object"
-        select UnpackedObject, "related sites are at", "pass the object if the callee can depend on its type";
+        select UnpackedObject, "related sites are at", "pass the object or put the call in one method on its class";
     FeatureEnvy, "feature-envy", Off, "An instance method ignores its receiver and works on another class"
         select FeatureEnvy, "related sites are at", "consider moving this operation to the class that owns the data";
     CallableClass, "callable-class", Off, "Clients construct a stateless class only to call its one operation"

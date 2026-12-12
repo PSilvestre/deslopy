@@ -2,7 +2,7 @@
 
 use super::{Item, ItemId, Pattern, Resolver, name};
 use crate::model::ItemKind;
-use crate::model::from_python::validation::clients::Parameters;
+use crate::model::from_python::validation::{Slot, clients::Parameters};
 use ruff_python_ast::{Expr, ExprCall, StmtFunctionDef};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,12 +32,13 @@ pub(super) fn unpacked(
         let Some(id) = resolver.single(arg) else { continue };
         let field = &items[id.index()];
         if let Some(class) = field.parent
+            && class != target
             && field.kind == ItemKind::Field
         {
             let slot = i
                 .checked_sub(call.arguments.args.len())
                 .and_then(|n| call.arguments.keywords[n].arg.as_deref())
-                .map_or_else(|| format!("#{}", i + 1), str::to_owned);
+                .map_or_else(|| Slot::At(i), |key| Slot::Named(key.to_owned()));
             groups.entry((object, class)).or_default().push((slot, attr.attr.to_string()));
         }
     }

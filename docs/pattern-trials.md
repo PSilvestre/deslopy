@@ -629,7 +629,7 @@ These counts measure changes in reports. They do not measure precision.
 
 ## Design checks and their inverses
 
-I ran the twelve proposed design checks and `empty-context-manager` on the [same 12 revisions](#seven-checks-on-12-fresh-projects).
+For the first trial, I ran the twelve proposed design checks and `empty-context-manager` on the [same 12 revisions](#seven-checks-on-12-fresh-projects).
 I used one default scan, one combined scan and thirteen individual scans per project.
 All 180 scans completed. The individual checks agreed with the combined run. The default diagnostics stayed unchanged.
 These snapshots had history disabled. They test that `change-coupling` stays quiet without Git evidence.
@@ -686,3 +686,46 @@ It also checks that disabling history removes the finding.
 
 Keep these checks opt-in. The package trials measure report counts and agreement across configurations.
 They do not establish how many suggestions improve the design.
+
+### Precision review across 57 projects
+
+I scanned the same 15 projects and added 42 package snapshots from earlier trials.
+I compared all thirteen checks before and after tightening five rules.
+The extra packages had history disabled. Some snapshots omit tests and package metadata.
+
+| Check | Before | After |
+| --- | ---: | ---: |
+| `unpacked-object` | 72 | 5 |
+| `repeated-error-translation` | 20 | 8 |
+| `repeated-cleanup` | 6 | 6 |
+| `scattered-invariant` | 3 | 3 |
+| `feature-envy` | 2 | 1 |
+| Other eight checks | 5 | 5 |
+| Total | 108 | 28 |
+
+On the original twelve packages, all 180 scans completed again. The individual checks agreed with the combined scan.
+The 487 default diagnostics stayed unchanged.
+
+- The pipx calls would introduce dependencies on higher layers. The check now requires an existing dependency.
+- Black copies fields into another instance of the same type. A copy alone no longer qualifies.
+- Rich passes settings that other callers can omit. The check now requires the same fields for required parameters.
+- Pydantic already uses a shared exception factory. The check now looks for direct construction.
+- Docutils checks modules against a protocol. Moving the check to that protocol would leave the modules without an implementation.
+- All five Uvicorn cleanup findings and both HTTPX translation findings remained.
+
+The remaining argument groups occur in attrs, mypy, packaging and two modules in application B.
+In packaging, 14 calls build a comparison key from six fields.
+The implementation avoids property access for speed. Measure the runtime cost before changing that code.
+
+The counts measure how often the rules report. They cannot show how many useful findings the filters exclude.
+
+### attrs argument trial
+
+Two builder methods in attrs 26.1.0 passed the same eleven fields to `_make_init_script`.
+An upstream test calls the helper with separate values.
+In a temporary copy, I kept the helper signature and put the call in one builder method.
+Each caller supplied only the flag that selects the initializer.
+
+The change saved ten lines. Only the `unpacked-object` warning disappeared.
+I ran the upstream test suite before and after the change on Python 3.13.
+Each run had 1,380 passes, five skips and one expected failure.

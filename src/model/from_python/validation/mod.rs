@@ -141,15 +141,28 @@ impl Signature {
         self.params.iter().find(|p| p.name == name)
     }
 
+    fn at(&self, slot: &Slot, bound: bool) -> Option<&Parameter> {
+        self.params.iter().find(|p| match slot {
+            Slot::At(at) => p.at == Some(at + usize::from(bound)),
+            Slot::Named(name) => p.name == *name,
+        })
+    }
+
     fn handed(&self) -> impl Iterator<Item = (&Parameter, &(TextSize, Slot))> {
         self.params.iter().filter_map(|p| Some((p, p.handoff.as_ref()?)))
     }
 }
 
 /// Where a call passes a value: at a place among its positional arguments, or by name.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Slot {
     At(usize),
     Named(String),
+}
+
+enum DefaultValue {
+    Flag(bool),
+    Other,
 }
 
 #[derive(Default)]
@@ -157,7 +170,7 @@ struct Parameter {
     optional: bool,
     unused: bool,
     condition: Option<u32>,
-    flag: Option<bool>,
+    default: Option<DefaultValue>,
     selector: Option<String>,
     handoff: Option<(TextSize, Slot)>,
     consumed: bool,
@@ -488,7 +501,6 @@ impl Seen {
         findings.extend(self.probes(model, &kinds, below));
         findings.extend(self.ownership_findings(model, below));
         findings.extend(self.clients.findings(model));
-        findings.extend(self.patterns.findings(model));
         findings
     }
 
@@ -654,14 +666,13 @@ impl Seen {
             let own = |class| methods.get(&(class, "__init__")).copied();
             own(class).or_else(|| nearest(&model.bases, class, own))
         };
+        let signature_of = |target: ItemId| match items[target.index()].kind {
+            ItemKind::Type => constructor(target),
+            _ => Some(target),
+        };
         let mut escaped = self.escaped.clone();
-        escaped.extend(
-            self.escaped
-                .iter()
-                .filter(|&&item| items[item.index()].kind == ItemKind::Type)
-                .filter_map(|&class| constructor(class)),
-        );
-        let callee = |call: &Call| call.callee(model, constructor);
+        escaped.extend(self.escaped.iter().copied().filter_map(signature_of));
+        let callee = |call: &Call| signature_of(call.target);
         // A call through a protocol is one of each method of its name.
         let protocol_methods: HashSet<&str> = (items.iter())
             .filter(|item| item.parent.is_some_and(|class| kinds.protocols.contains(&class)))
@@ -689,6 +700,21 @@ impl Seen {
         let mut findings = self.paths(model, &fixed, below);
         let calls = Call::by_target(&self.calls, callee);
         let tests = Call::by_target(&self.test_arguments, callee);
+        let patterns = std::mem::take(&mut self.patterns);
+        findings.extend(patterns.findings(model, |target, fields| {
+            let function = signature_of(target)?;
+            let signature = self.signatures.get(&function)?;
+            let seen = calls.get(&function)?;
+            let bound = seen.first()?.bound;
+            (model.complete
+                && !fixed.contains(&function)
+                && !self.exposed(model, target)
+                && seen.iter().all(|call| call.bound == bound)
+                && fields.iter().all(|(slot, _)| {
+                    signature.at(slot, bound).is_some_and(|p| p.default.is_none())
+                }))
+            .then_some(seen.len())
+        }));
         findings.extend(self.delegations(delegates, model, &calls, &fixed));
         for (&function, signature) in &self.signatures {
             let item = &items[function.index()];
@@ -739,10 +765,7 @@ impl Seen {
                 let destination = |call: &&Call| {
                     let target = callee(call).filter(|_| !call.spread)?;
                     let other = self.signatures.get(&target)?;
-                    let param = other.params.iter().find(|p| match slot {
-                        Slot::At(at) => p.at == Some(at + usize::from(call.bound)),
-                        Slot::Named(name) => p.name == *name,
-                    })?;
+                    let param = other.at(slot, call.bound)?;
                     Some(((target, param.name.as_str()), call.site, call.start))
                 };
                 if let Some(to) = made.iter().map(destination).collect::<Option<_>>() {
@@ -800,17 +823,6 @@ impl Call {
             bound: kind == ItemKind::Type || resolver.bound(&call.func),
             site,
             start: call.start(),
-        }
-    }
-
-    fn callee(
-        &self,
-        model: &Model,
-        constructor: impl Fn(ItemId) -> Option<ItemId>,
-    ) -> Option<ItemId> {
-        match model.items[self.target.index()].kind {
-            ItemKind::Type => constructor(self.target),
-            _ => Some(self.target),
         }
     }
 
@@ -909,7 +921,8 @@ impl Calls<'_> {
     }
 
     fn literal_flag(&self, flag: &Parameter) -> Option<Finding> {
-        let default = flag.flag?;
+        let DefaultValue::Flag(default) = flag.default.as_ref()? else { return None };
+        let default = *default;
         let mut set = Vec::new();
         for call in self.seen {
             let value = call.passes(flag).map_or(Some(default), |argument| argument.literal)?;
@@ -1021,10 +1034,10 @@ impl<'a, 'r, 'db> Uses<'a, 'r, 'db> {
                             .annotation
                             .as_deref()
                             .is_some_and(|ty| resolver.optional_annotation(ty)),
-                    flag: default
-                        .filter(|_| usage.branch)
-                        .and_then(Expr::as_boolean_literal_expr)
-                        .map(|b| b.value),
+                    default: default.map(|expr| match expr {
+                        Expr::BooleanLiteral(b) if usage.branch => DefaultValue::Flag(b.value),
+                        _ => DefaultValue::Other,
+                    }),
                     selector: selector
                         .as_ref()
                         .filter(|(subject, _)| *subject == name)

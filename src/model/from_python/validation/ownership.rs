@@ -4,6 +4,7 @@ use ruff_python_ast::helpers::{any_over_body, body_without_leading_docstring};
 use ruff_python_ast::{AnyNodeRef, CmpOp, Expr, Stmt, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::Ranged;
 use std::collections::{BTreeSet, HashMap};
+use ty_python_semantic::types::Type;
 
 use super::{Bases, Finding, ItemId, ItemKind, Model, Resolver, Seen, Smell};
 use crate::model::from_python::{
@@ -158,8 +159,10 @@ fn foreign_fields(
 ) -> Option<(ItemId, usize)> {
     let mut params = method.parameters.iter();
     let receiver = params.next()?.name();
-    let other = params.next()?.name();
-    if params.next().is_some() {
+    let parameter = params.next()?.as_parameter();
+    let other = &parameter.name;
+    if params.next().is_some() || !matches!(resolver.type_of(parameter)?, Type::NominalInstance(_))
+    {
         return None;
     }
     let mut fields = BTreeSet::new();
@@ -169,8 +172,12 @@ fn foreign_fields(
             return true;
         }
         let Expr::Attribute(attr) = expr else { return false };
-        if name(&attr.value) != Some(other.as_str()) {
+        let Some(base) = attr.value.as_name_expr() else { return false };
+        if base.id.as_str() != other.as_str() {
             return false;
+        }
+        if !resolver.bound_at(base, other.start()) {
+            return true;
         }
         let Some(id) = resolver.single(expr) else { return true };
         let item = &model.items[id.index()];

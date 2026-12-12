@@ -101,10 +101,142 @@ def retry(a: Settings, b: Settings):
 }
 
 #[test]
+fn unpacked_fields_must_work_for_every_known_call() {
+    let root = project("clean", None, "unpacked-api");
+    let rule = ["unpacked-object"];
+    choose_rules(&root, &rule);
+    let path = root.join("settings.py");
+    let source = "
+class Config:
+    host: str
+    port: int
+    tls: bool
+
+class Endpoint:
+    def __init__(self, host, port, tls): pass
+
+def read(a: Config): return Endpoint(a.host, a.port, a.tls)
+def load(b: Config): return Endpoint(b.host, b.port, b.tls)
+";
+    fs::write(&path, source).unwrap();
+    assert_eq!(chosen_findings(&root, &rule).len(), 1);
+    fs::write(&path, source.replace("port, tls):", "port, tls=False):")).unwrap();
+    assert_eq!(chosen_findings(&root, &rule), [] as [serde_json::Value; 0]);
+    for extra in [
+        "default = Endpoint('localhost', 80, False)",
+        "def make(args): return Endpoint(*args)",
+        "def custom(a: Config): return Endpoint(a.host, 8080, a.tls)",
+        "factory = Endpoint",
+        "__all__ = ['Endpoint']",
+    ] {
+        fs::write(&path, format!("{source}\n{extra}\n")).unwrap();
+        assert!(chosen_findings(&root, &rule).is_empty(), "{extra}");
+    }
+}
+
+#[test]
+fn unpacked_fields_skip_copies_and_new_module_dependencies() {
+    let root = project("clean", None, "unpacked-layer");
+    let rule = ["unpacked-object"];
+    choose_rules(&root, &rule);
+    fs::write(
+        root.join("settings.py"),
+        "
+class Config:
+    host: str
+    port: int
+    tls: bool
+    def __init__(self, host, port, tls): pass
+",
+    )
+    .unwrap();
+    fs::write(
+        root.join("application.py"),
+        "
+from settings import Config
+from transport import connect
+def retry(a: Config, b: Config):
+    connect(a.host, port=a.port, tls=a.tls)
+    connect(b.host, tls=b.tls, port=b.port)
+    first = Config(a.host, a.port, a.tls)
+    second = Config(b.host, b.port, b.tls)
+    return first, second
+",
+    )
+    .unwrap();
+    let path = root.join("transport.py");
+    let connect = "def connect(host, port, tls): pass";
+    fs::write(&path, connect).unwrap();
+    assert_eq!(chosen_findings(&root, &rule), [] as [serde_json::Value; 0]);
+    fs::write(path, format!("from settings import Config\n{connect}\ndef configure(options: Config): return options.host\n")).unwrap();
+    assert_eq!(chosen_findings(&root, &rule).len(), 1);
+}
+
+#[test]
+fn translations_skip_local_context_and_shared_factories() {
+    let root = project("clean", None, "translation-inputs");
+    let rule = ["repeated-error-translation"];
+    choose_rules(&root, &rule);
+    let handler = "
+def number(text, context, failure):
+    try: return int(text)
+    except ValueError as exc: raise RuntimeError(context) from exc
+    try: return int(text)
+    except ValueError as exc: raise convert(exc) from exc
+    try: return int(text)
+    except failure as exc: raise RuntimeError('failed') from exc
+";
+    fs::write(
+        root.join("parser.py"),
+        format!(
+            "def convert(exc): return RuntimeError(str(exc))\n{handler}{}",
+            handler.replace("number", "count")
+        ),
+    )
+    .unwrap();
+    assert_eq!(chosen_findings(&root, &rule), [] as [serde_json::Value; 0]);
+}
+
+#[test]
+fn cleanup_skips_a_reassigned_receiver() {
+    let root = project("clean", None, "cleanup-rebound");
+    let rule = ["repeated-cleanup"];
+    choose_rules(&root, &rule);
+    fs::write(
+        root.join("session.py"),
+        "
+class Session:
+    def stop(self):
+        if self.timer is not None:
+            self.timer.cancel()
+            self.timer = None
+    def reset(self, other):
+        self = other
+        if self.timer is not None:
+            self.timer.cancel()
+            self.timer = None
+",
+    )
+    .unwrap();
+    assert_eq!(chosen_findings(&root, &rule), [] as [serde_json::Value; 0]);
+}
+
+#[test]
 fn feature_envy_requires_a_foreign_owner_and_an_unused_receiver() {
     check(
         "feature-envy",
         "
+from typing import Protocol
+
+class Plugin(Protocol):
+    name: str
+    owner: str
+    version: str
+
+class Host:
+    def label(self, plugin: Plugin):
+        return plugin.name, plugin.owner, plugin.version
+
 class Order:
     subtotal: int
     tax: int
@@ -112,6 +244,10 @@ class Order:
 
 class Service:
     def total(self, order: Order):
+        return order.subtotal + order.tax - order.discount
+
+    def estimate(self, order: Order):
+        order = Order()
         return order.subtotal + order.tax - order.discount
 ",
         ("order.discount", "self.discount"),
@@ -157,7 +293,7 @@ fn invariant_needs_the_same_resolved_field_across_modules() {
     .unwrap();
     let body = "from types_local import Order, Quote\ndef validate(order: Order):\n    if order.total < 0: raise ValueError('negative')\n";
     fs::write(root.join("one.py"), body).unwrap();
-    let nested = "from types_local import Order, Quote\nclass Service:\n    order: Order\n    def check(self):\n        if self.order.total < 0: raise ValueError('invalid')\n";
+    let nested = "from types_local import Order, Quote\nclass Service:\n    strict: bool\n    order: Order\n    def check(self):\n        if self.order.total < 0: raise ValueError('invalid')\n";
     fs::write(root.join("two.py"), nested).unwrap();
     let rules = ["scattered-invariant"];
     assert_eq!(chosen_findings(&root, &rules), [] as [serde_json::Value; 0]);
@@ -167,6 +303,9 @@ fn invariant_needs_the_same_resolved_field_across_modules() {
     assert!(hits[0]["key"].as_str().unwrap().contains("Order.total"));
     choose_rules(&root, &RULES);
     assert_eq!(chosen_findings(&root, &rules), hits);
+    let conditional = nested.replace("if self.order", "if self.strict:\n            if self.order");
+    fs::write(root.join("two.py"), conditional).unwrap();
+    assert_eq!(chosen_findings(&root, &rules), [] as [serde_json::Value; 0]);
     fs::write(root.join("two.py"), nested.replace("order: Order", "order: Quote")).unwrap();
     assert_eq!(chosen_findings(&root, &rules), [] as [serde_json::Value; 0]);
 }

@@ -783,7 +783,7 @@ manual-dispatch = "warn"
 change-coupling = "warn"
 ```
 
-[Package results and a cleanup trial](pattern-trials.md#design-checks-and-their-inverses)
+[Package results and refactoring trials](pattern-trials.md#design-checks-and-their-inverses)
 
 ## empty-context-manager
 
@@ -803,31 +803,40 @@ if self.timer is not None:
     self.timer = None
 ```
 
-The call must take no arguments. An `else` excludes the guard.
+The call must take no arguments. The field must belong to the original receiver.
+The check skips a reassigned receiver and guards with an `else`.
 Keep any later statements under the original condition. They can depend on whether cleanup ran.
 
 ## repeated-error-translation
 
 Two functions in the same file catch the same exception and raise the same replacement.
 Each handler must contain only a raise with the caught exception as its explicit cause.
-The check compares the written names and the replacement expression. It skips retries and multiple handlers.
+The check compares the written names and the replacement expression.
+The replacement must call a class directly. A factory can already hold the shared logic.
+The check skips retries, multiple handlers and translations that depend on other local values.
 
 For example, HTTPX translates `zlib.error` into `DecodingError` in several decoders.
 Share a translation only if the callers need the same message, cause and recovery behavior.
 
 ## unpacked-object
 
-Two calls to the same project function or constructor pass at least three distinct fields of one object.
-The field owner and argument positions or keyword names must agree. The calls can appear in one function.
-The check skips argument unpacking and unknown field owners.
+At least two calls pass three or more distinct fields of one object to the same function or constructor.
+Every known production call must pass those fields in the same positions or keyword arguments.
+Each corresponding parameter must be required. The calls can appear in one function.
 
-For example, two callers pass `config.host`, `config.port` and `config.tls` to `connect`.
-Consider passing the configuration if the callee already depends on its type.
-Keep a narrow set of arguments if the object would introduce a dependency on a higher layer.
+The target module must define or already reference the type that owns the fields.
+The check skips copies of the same type, exported interfaces, callbacks and calls that unpack arguments.
+It needs a complete scan and a known signature.
+
+For example, every call to `connect` passes `config.host`, `config.port` and `config.tls`.
+Consider passing `config` directly.
+If other clients need the existing signature, put the call in one method on the class.
+See the [attrs trial](pattern-trials.md#attrs-argument-trial).
 
 ## feature-envy
 
 An instance method ignores its receiver and reads at least three distinct fields from its only other parameter.
+The parameter must name one instance type. The check skips protocols, unions and reassigned parameters.
 The fields must resolve to one other project class. A write or an unresolved direct attribute excludes the method.
 The check skips decorated methods, special methods and classes with bases, decorators or metaclass arguments.
 Consider moving the operation if the other class owns the decision. A separate formatter can be intentional.
@@ -854,6 +863,7 @@ Functions in separate modules reject the same value of a resolved field.
 Each guard compares the field with a number or string and raises the same built-in exception type.
 For example, `config.size < 2` and `self.config.size < 2` can refer to the same field.
 The messages can differ. The check skips compound tests and fallback branches.
+The guard must appear directly in the function body. A nested guard can depend on a caller-specific condition.
 Move the rule to the type only if every valid instance must satisfy it.
 
 ## exclusive-fields

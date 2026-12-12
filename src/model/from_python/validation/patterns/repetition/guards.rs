@@ -1,7 +1,12 @@
 //! Keep a guard, its action, and the state that it changes together.
 
 use ruff_python_ast::comparable::ComparableExpr;
-use ruff_python_ast::{CmpOp, ExceptHandler, Expr, ExprIf, Stmt, StmtIf, StmtTry};
+use ruff_python_ast::helpers::any_over_expr;
+use ruff_python_ast::{
+    CmpOp, ExceptHandler, Expr, ExprIf, Parameter, Stmt, StmtFunctionDef, StmtIf, StmtTry,
+};
+use ruff_text_size::Ranged;
+use ty_python_semantic::types::Type;
 
 use super::{FileId, Item, ItemId, Pattern, Resolver, name};
 use crate::model::ItemKind;
@@ -17,7 +22,12 @@ fn action(stmt: &Stmt) -> Option<(&Expr, &str)> {
     call.arguments.is_empty().then_some((&method.value, method.attr.as_str()))
 }
 
-pub(super) fn cleanup(branch: &StmtIf, class: ItemId, owner: &str) -> Option<Pattern> {
+pub(super) fn cleanup(
+    branch: &StmtIf,
+    class: ItemId,
+    owner: &Parameter,
+    resolver: &Resolver<'_, '_>,
+) -> Option<Pattern> {
     let cmp = branch.test.as_compare_expr()?;
     let subject = cmp.first_operand();
     let field = subject.as_attribute_expr()?;
@@ -27,7 +37,7 @@ pub(super) fn cleanup(branch: &StmtIf, class: ItemId, owner: &str) -> Option<Pat
     (branch.elif_else_clauses.is_empty()
         && cmp.ops[..] == [CmpOp::IsNot]
         && cmp.second_operand().is_none_literal_expr()
-        && name(&field.value)? == owner
+        && resolver.bound_at(field.value.as_name_expr()?, owner.name.start())
         && same(subject, resource)
         && same(subject, target)
         && reset.value.is_none_literal_expr())
@@ -90,17 +100,29 @@ pub(super) fn invariant(
     ))
 }
 
-pub(super) fn translation(block: &StmtTry, file: FileId) -> Option<(Pattern, &ExceptHandler)> {
+pub(super) fn translation<'a>(
+    block: &'a StmtTry,
+    file: FileId,
+    function: &StmtFunctionDef,
+    resolver: &Resolver<'_, '_>,
+) -> Option<(Pattern, &'a ExceptHandler)> {
     let [handler] = &block.handlers[..] else { return None };
     let ExceptHandler::ExceptHandler(catch) = handler;
     let [Stmt::Raise(raise)] = &catch.body[..] else { return None };
     let error = catch.name.as_deref()?;
-    let target = raise.exc.as_deref()?.as_call_expr()?;
+    let replacement = raise.exc.as_deref()?;
+    let target = replacement.as_call_expr()?;
     let source = catch.type_.as_deref()?;
-    if name(raise.cause.as_deref()?)? != error || same(source, &target.func) {
+    let local = |e: &Expr| e.as_name_expr().is_some_and(|n| resolver.local(n, function));
+    if name(raise.cause.as_deref()?)? != error
+        || same(source, &target.func)
+        || !matches!(resolver.type_of(target.func.as_ref())?, Type::ClassLiteral(_))
+        || any_over_expr(source, local)
+        || any_over_expr(replacement, |e| name(e) != Some(error) && local(e))
+    {
         return None;
     }
-    Some((Pattern::Translation(file, render(source), render(raise.exc.as_deref()?)), handler))
+    Some((Pattern::Translation(file, render(source), render(replacement)), handler))
 }
 
 pub(super) fn transaction(block: &StmtTry, resolver: &Resolver<'_, '_>) -> Option<Pattern> {
