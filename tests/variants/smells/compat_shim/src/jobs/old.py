@@ -34,3 +34,10 @@ def command(deprecated: bool = False):
 def load_shimmer():
     """Read the shimmer settings."""
     return {}
+
+
+# Backward-compatible alias.
+read_pool = open_pool
+
+# Shims for old scripts.
+get_jobs = read_jobs

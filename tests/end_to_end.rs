@@ -644,7 +644,12 @@ fn code_kept_for_old_callers_is_a_compat_shim() {
     assert_eq!(variant_keys("smells", None), Vec::<String>::new());
     assert_eq!(
         variant_keys("smells", Some("compat_shim")),
-        ["compat-shim jobs.old.open_pool", "compat-shim jobs.old.read_jobs"]
+        [
+            "compat-shim jobs.old.get_jobs",
+            "compat-shim jobs.old.open_pool",
+            "compat-shim jobs.old.read_jobs",
+            "compat-shim jobs.old.read_pool"
+        ]
     );
 }
 

@@ -17,15 +17,8 @@ use crate::model::from_python::{Origin, Source};
 use crate::model::{Finding, Smell};
 
 /// Words by which a comment says code is kept for old callers.
-const SAYS: [&str; 7] = [
-    "backward compatibility",
-    "backwards compatibility",
-    "backward compat",
-    "backwards compat",
-    "deprecated",
-    "legacy",
-    "shim",
-];
+const SAYS: [&str; 6] =
+    ["backward compat", "backwards compat", "deprecated", "legacy", "shim", "shims"];
 
 /// The word of [`SAYS`] that `comment` says of the code it is about. Part
 /// of a name, `JAX_LEGACY_PRNG`, is no word. It says it of other code when
@@ -36,8 +29,11 @@ fn says(comment: &str) -> Option<&'static str> {
     SAYS.into_iter().find(|says| {
         lower.match_indices(says).any(|(at, _)| {
             let identifier = |c: char| c.is_alphanumeric() || c == '_';
-            let joined = comment[..at].ends_with(identifier)
-                || comment[at + says.len()..].starts_with(identifier);
+            // The stem covers "compat", "compatible" and "compatibility".
+            let suffix = &lower[at + says.len()..];
+            let stem = says.ends_with("compat") && suffix.starts_with('i');
+            let joined =
+                comment[..at].ends_with(identifier) || (!stem && suffix.starts_with(identifier));
             let before = comment[..at].split_whitespace().next_back();
             let owned = before.is_some_and(|word| word.ends_with("'s") || word.ends_with("’s"));
             let (word, after) = comment[at..].split_once(char::is_whitespace).unwrap_or_default();
