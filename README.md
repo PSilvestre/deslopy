@@ -5,7 +5,7 @@ that use each other in a circle, classes whose insides the callers work on, pack
 more than they hide. Line linters such as ruff and type checkers do not see these problems:
 each line is fine, and the design is not.
 
-<p align="center"><img src="https://raw.githubusercontent.com/PSilvestre/deslopy/main/docs/terminal.gif" alt="deslopy on a small shop project: a module cycle, a tangle, a field leak, a shallow module and a needless None check, each with a picture"><br><sub>The <a href="https://github.com/PSilvestre/deslopy/tree/main/docs/demo/project">demo project</a>; <code>make demo</code> renders it again.</sub></p>
+<p align="center"><img src="https://raw.githubusercontent.com/PSilvestre/deslopy/main/docs/terminal.webp" alt="deslopy reports a module cycle, a tangle, a field leak, a shallow module and a needless None check" width="1232"><br><sub>Run <code>make demo</code> to record the <a href="https://github.com/PSilvestre/deslopy/tree/main/docs/demo/project">shop project</a>.</sub></p>
 
 The rules are those of [A Philosophy of Software Design](https://web.stanford.edu/~ouster/cgi-bin/book.php)
 (Ousterhout): deep modules and narrow interfaces. deslopy brings the rules of

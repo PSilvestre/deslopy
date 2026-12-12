@@ -43,14 +43,13 @@ test: ## the tests
 	cargo nextest run --all-targets --locked
 	$(if $(wildcard src/lib.rs),cargo test --doc --locked)
 
-# VHS drives a headless Chromium. Links with the names it looks for point it at an installed
-# Chromium-family browser instead of a download.
-VHS_BROWSER ?= $(shell command -v chromium chrome google-chrome brave | head -1)
-demo: ## docs/terminal.gif from docs/demo/terminal.tape: VHS, in a sandbox (docs/demo/sandbox.sh)
+demo: ## record docs/terminal.webp with VHS 2, FFmpeg and ImageMagick 7
 	cargo build --release --locked
-	mkdir -p target/vhs && test -x "$(VHS_BROWSER)"
-	for n in chrome google-chrome chromium; do ln -sf "$(VHS_BROWSER)" target/vhs/$$n; done
-	PATH="$(CURDIR)/target/vhs:$$PATH" vhs docs/demo/terminal.tape
+	mkdir -p target/vhs
+	vhs docs/demo/terminal.tape
+	magick -delay 60 target/vhs/0.png -delay 9 target/vhs/[1-6].png \
+		-delay 42 target/vhs/7.png -delay 1200 target/vhs/8.png \
+		-loop 0 -define webp:lossless=true docs/terminal.webp
 
 prek: ## every hook on every file
 	prek run --all-files
