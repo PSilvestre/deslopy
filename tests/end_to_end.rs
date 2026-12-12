@@ -153,7 +153,7 @@ fn sarif_output_describes_every_lint() {
     assert_eq!(value["version"], "2.1.0");
     let driver = &value["runs"][0]["tool"]["driver"];
     assert_eq!(driver["name"], TOOL);
-    assert_eq!(driver["rules"].as_array().unwrap().len(), 46);
+    assert_eq!(driver["rules"].as_array().unwrap().len(), 48);
     assert_eq!(value["runs"][0]["results"], serde_json::json!([]));
 }
 
@@ -1981,3 +1981,6 @@ def run(n, args):
     .unwrap();
     assert_eq!(chosen_findings(&root, &REDUCTIONS), [] as [serde_json::Value; 0]);
 }
+
+#[path = "end_to_end/experiments.rs"]
+mod experiments;

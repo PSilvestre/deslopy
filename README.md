@@ -60,6 +60,34 @@ deslopy: 7 errors, 2 warnings, well done!
   It treats unknown conditions, such as a Python patch version, as possible requirements.
 - `--python PATH`, or `python` in `[tool.deslopy.environment]`, names another environment.
 
+## Simplification experiments
+
+Enable the [two project checks](docs/lints.md#deletion-candidate) in `pyproject.toml`.
+
+```toml
+[tool.deslopy.lints]
+deletion-candidate = "warn"
+forwarding-chain = "warn"
+```
+
+Run `deslopy --full` to see the groups, callers and estimated lines. Review each group before changing any code.
+
+The experimental `fix` command can produce a patch for [redundant conversions](docs/lints.md#redundant-conversion).
+It leaves the checkout unchanged. It never deletes functions or rewrites call chains.
+
+```sh
+deslopy fix --verify "python3 -m pytest -q" --verify "ty check" > changes.patch
+git apply --check changes.patch
+```
+
+Use trusted commands and a trusted project. The checks run with your permissions in temporary copies.
+Install the dependencies first. The command needs Python 3.10 or later on your path.
+Each `--verify` runs one command without a shell. `--python` selects the environment for import analysis.
+The copies omit symlinks, Git metadata, local virtual environments and common caches.
+If the original fails a check, the command emits no patch.
+If the batch fails, it retries one file at a time and rechecks the accumulated changes.
+Review the diff and check test coverage. A passing test suite can miss a behavior change.
+
 ## Adoption
 
 On an existing project, record the current findings once as a baseline. Then fail only on new
@@ -173,6 +201,8 @@ Coding agents, in `AGENTS.md`:
 | `unnecessary-factory` | A private function passes its arguments directly to one constructor. | warn |
 | `duplicate-policy` | Functions in separate modules repeat the same decision. | warn |
 | `redundant-conversion` | A list or tuple constructor repeats a conversion. | warn |
+| `deletion-candidate` | A private function has no known production caller. The report includes exclusive helpers. | off |
+| `forwarding-chain` | At least two private functions pass the same arguments to the next layer. | off |
 | `constant-argument` | At least two calls pass the same literal to a parameter. | off |
 | `unused-parameter` | A function never reads the value that a caller supplies. | off |
 | `single-use-abstraction` | A private helper wraps one expression for one call in its module. | off |

@@ -484,6 +484,37 @@ The check skips calls that discard the result. A bare call can keep an object al
 It also skips custom constructors, argument unpacking, and conversions to mappings or sets.
 Check identity before removing a copy. For example, `tuple(items)` can return the original tuple.
 
+The experimental `deslopy fix --verify "python3 -m pytest"` command prints a patch for unambiguous matches.
+It skips overlapping edits, ambiguous lines and edits that would remove comments.
+It reads UTF-8 source and uses the local Python parser. Use a Python version that supports the project's syntax.
+
+## deletion-candidate
+
+This experimental check defaults to off. It needs a complete scan.
+It starts at a private module function with no known production caller.
+A private helper joins the group when all its known callers belong to that group.
+A common helper can serve two branches of the group and still count once.
+A caller outside the group keeps the helper out. The check skips recursive groups.
+
+The check excludes decorated functions, callbacks, explicit exports, standard project entry points and names found in string literals.
+It flags names that also occur in tests. A test can mention an unrelated function with the same name.
+Check dynamic imports, plugin registration, side effects and external users.
+The estimate counts definition lines. It excludes changes to tests, imports and callers.
+
+## forwarding-chain
+
+This experimental check defaults to off. It uses the same private functions and needs a complete scan.
+At least two functions must each return one call that passes every parameter in order.
+The check excludes defaults, variadic parameters, keyword arguments and asynchronous wrappers.
+It stops at a shared target and leaves unused groups to `deletion-candidate`.
+
+```text
+Before   service.run → service._start → middle._adapt → middle.finish
+After    service.run → middle.finish
+```
+
+Check keyword names and module dependencies before changing callers. Keep a layer that isolates an external API.
+
 ## Experimental simplifications
 
 These checks default to off. Enable each check separately.

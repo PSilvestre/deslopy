@@ -95,7 +95,7 @@ impl Seen {
     }
 }
 
-fn forwarder<'a>(
+pub(super) fn forwarder<'a>(
     stmt: &'a Stmt,
     resolver: &Resolver<'_, '_>,
 ) -> Option<(&'a StmtFunctionDef, ItemId, ItemId)> {

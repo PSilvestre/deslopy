@@ -369,3 +369,32 @@ Each build had one warm-up scan and five measured scans per package. I alternate
 | mypy 2.4.1 | 1.149 | 1.201 |
 | SQLAlchemy 2.1.10 | 2.632 | 2.606 |
 | Django 6.1.4 | 1.363 | 1.355 |
+
+## Deletion and forwarding experiments
+
+I compared the quick build at `83ed972` with both checks enabled on the same 44 projects.
+I disabled history. All scans completed and all earlier diagnostics stayed the same.
+The scans took 29.0 seconds before and 29.5 seconds after in one run. Individual timings varied.
+
+The 40 deletion candidates covered 558 definition lines. Two groups included an exclusive helper.
+Two groups had names in tests. These counts measure review scope. They cannot establish how much code a maintainer can delete.
+In Meson, the two module functions in `cmake.tracetargets` cover 18 lines.
+Methods with the same names in `dependencies.framework` still have callers.
+
+I replayed two pytest commits that removed unused functions. All three matching findings disappeared.
+A separate application change removed public functions and methods. The private function check missed those deletions.
+
+```sh
+python3 scripts/replay.py ../pytest --warn deletion-candidate 491888333 40ed67888
+```
+
+No forwarding chain matched in the 44 projects. The CLI tests cover a chain across two modules and a shared target.
+Keep both rules off while we seek more examples.
+
+### Verified patches
+
+I ran the fix command in temporary copies of Scour 0.38.2 and Hyperlink 21.0.0.
+Scour passed 264 tests before and after. The patch removed two list constructors and saved no lines.
+Hyperlink passed 119 deterministic tests before and after. Its patch removed one tuple constructor and saved two lines.
+I excluded the Hypothesis module after its earlier failure on the original source.
+Both patches passed `git apply --check`. The CLI tests also cover a failed baseline and a partially successful batch.

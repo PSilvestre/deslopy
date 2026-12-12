@@ -1,0 +1,158 @@
+use std::fs;
+
+use super::{choose_rules, chosen_findings, project, run};
+
+const PATHS: [&str; 2] = ["deletion-candidate", "forwarding-chain"];
+
+#[test]
+fn private_paths_count_a_shared_leaf_once_and_stop_at_live_callers() {
+    let root = project("paths", None, "private-paths");
+    assert_eq!(chosen_findings(&root, &PATHS), [] as [serde_json::Value; 0]);
+    choose_rules(&root, &PATHS);
+    let hits = chosen_findings(&root, &PATHS);
+    assert_eq!(hits.len(), 2, "{hits:?}");
+    let deletion = hits.iter().find(|d| d["lint"] == PATHS[0]).unwrap();
+    assert_eq!(deletion["key"], "service._unused");
+    let notes = deletion["notes"].to_string();
+    assert!(notes.contains("8 definition lines") && notes.contains("tests mention"));
+    assert!(notes.contains("middle._leaf") && !notes.contains("_shared"));
+    let chain = hits.iter().find(|d| d["lint"] == PATHS[1]).unwrap();
+    assert_eq!(chain["key"], "service._start");
+    let notes = chain["notes"].to_string();
+    assert!(notes.contains("service.run → service._start → middle._adapt → middle.finish"));
+    assert!(notes.contains("After service.run → middle.finish"));
+    assert!(notes.contains("4 definition lines"));
+}
+
+#[test]
+fn paths_protect_plugins_callbacks_exports_and_cycles() {
+    let root = project("paths", None, "protected-paths");
+    fs::write(
+        root.join("pyproject.toml"),
+        r#"
+[project.scripts]
+tool = "service:_cli"
+[project.entry-points.plugins]
+worker = "service:_plugin"
+[tool.deslopy.lints]
+deletion-candidate = "warn"
+forwarding-chain = "warn"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("service.py"),
+        r#"
+from middle import _adapt, _left, _right, _shared
+
+__all__ = ["_export"]
+def _cli(): return 1
+def _plugin(): return 2
+def _export(): return 3
+def _callback(): return 4
+def _dynamic(): return 5
+def _a(x): return _b(x)
+def _b(x): return _a(x)
+def _first(x): return _adapt(x)
+def _second(x): return _adapt(x)
+def run(x): return _a(x), _first(x), _second(x), _left(x), _right(x), _shared(x)
+callbacks = [_callback, "_dynamic"]
+"#,
+    )
+    .unwrap();
+    let hits = chosen_findings(&root, &PATHS);
+    assert!(hits.is_empty(), "{hits:?}");
+}
+
+#[test]
+fn incomplete_scans_withhold_both_path_reports() {
+    let root = project("paths", None, "partial-paths");
+    choose_rules(&root, &PATHS);
+    fs::write(root.join("broken.py"), "if :").unwrap();
+    let output = run(&root, &["--json"]);
+    let report: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+    assert_eq!(report["complete"], false);
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|hit| PATHS.iter().all(|rule| hit["lint"] != *rule))
+    );
+}
+
+#[test]
+fn verified_patch_excludes_test_side_effects_and_leaves_sources_intact() {
+    let root = project("clean", None, "verified-patch");
+    let path = root.join("items.py");
+    let source = "def items():\n    return list([1, 2])\n";
+    fs::write(&path, source).unwrap();
+    fs::write(
+        root.join("verify.py"),
+        r"
+from items import items
+from pathlib import Path
+assert items() == [1, 2]
+assert not Path('ran').exists()
+Path('ran').touch()
+print('checked')
+",
+    )
+    .unwrap();
+    let output = run(
+        &root,
+        &["fix", "--verify", "python3 verify.py", "--verify", "python3 -m compileall -q items.py"],
+    );
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    assert_eq!(output.stderr.matches("checked").count(), 2);
+    assert!(output.stdout.contains("+    return [1, 2]"));
+    assert!(!output.stdout.contains("checked"));
+    assert_eq!(fs::read_to_string(path).unwrap(), source);
+    assert!(!root.join("ran").exists());
+}
+
+#[test]
+fn failed_checks_never_emit_a_patch() {
+    let root = project("clean", None, "failed-patch");
+    let source = "xs = tuple(tuple(range(3)))\n";
+    fs::write(root.join("items.py"), source).unwrap();
+    for (check, when) in [
+        ("raise SystemExit(1)", "before editing"),
+        ("assert 'tuple(tuple' in open('items.py').read()", "after editing"),
+    ] {
+        fs::write(root.join("verify.py"), check).unwrap();
+        let output = run(&root, &["fix", "--verify", "python3 verify.py"]);
+        assert_eq!(output.code, Some(1));
+        assert_eq!(output.stdout, "");
+        assert!(output.stderr.contains(when), "{}", output.stderr);
+        assert_eq!(fs::read_to_string(root.join("items.py")).unwrap(), source);
+    }
+}
+
+#[test]
+fn verification_retries_files_together_and_skips_ambiguous_or_commented_edits() {
+    let root = project("clean", None, "partial-patch");
+    fs::write(root.join("a.py"), "xs = tuple(list(range(3)))\n").unwrap();
+    fs::write(root.join("b.py"), "xs = list([2])\n").unwrap();
+    fs::write(root.join("c.py"), "xs = list([3])\n").unwrap();
+    fs::write(root.join("keep.py"), "xs = list([1]), list([2])\nys = list( # required\n    [3])\n")
+        .unwrap();
+    fs::write(root.join("verify.py"), "assert 'list([2])' in open('b.py').read()\n").unwrap();
+    let output = run(&root, &["fix", "--verify", "python3 verify.py"]);
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    assert!(output.stdout.contains("+xs = tuple(range(3))"));
+    assert!(output.stdout.contains("+xs = [3]"));
+    assert!(!output.stdout.contains("b.py") && !output.stdout.contains("keep.py"));
+    assert!(output.stderr.contains("Rejected b.py"));
+}
+
+#[test]
+fn verification_stops_on_an_incomplete_project() {
+    let root = project("clean", None, "incomplete-patch");
+    fs::write(root.join("bad.py"), "def bad(:").unwrap();
+    fs::write(root.join("items.py"), "xs = list([1])").unwrap();
+    let output = run(&root, &["fix", "--verify", "python3 -c 'print(123)'"]);
+    assert_eq!(output.code, Some(1));
+    assert_eq!(output.stdout, "");
+    assert!(output.stderr.contains("Incomplete scan"));
+}

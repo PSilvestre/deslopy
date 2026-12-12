@@ -14,6 +14,7 @@ use ruff_text_size::{Ranged, TextSize};
 
 mod clients;
 mod delegation;
+mod paths;
 mod patterns;
 mod reductions;
 pub(super) use patterns::field_checks;
@@ -36,6 +37,7 @@ const PLAIN: [&str; 5] = ["cache", "classmethod", "lru_cache", "override", "stat
 pub(super) struct Seen {
     checks: Checks,
     review_calls: bool,
+    paths: HashMap<ItemId, paths::Function>,
     tested: HashSet<String>,
     clients: Clients,
     delegates: Vec<(Finding, Vec<ItemId>)>,
@@ -385,6 +387,10 @@ impl Seen {
         exports.extend(items);
     }
 
+    fn tracks_names(&self) -> bool {
+        self.review_calls || self.paths_enabled() || self.checks.contains(&Smell::UnusedReturn)
+    }
+
     /// Notes `expr`, which ty resolves to no item: a method called on what ty does not know may be the project's.
     pub(super) fn unresolved(
         &mut self,
@@ -394,7 +400,7 @@ impl Seen {
     ) {
         let direct = called(expr, parents).is_some();
         if let Expr::Attribute(attribute) = expr
-            && (direct || self.review_calls || self.checks.contains(&Smell::UnusedReturn))
+            && (direct || self.tracks_names())
             && (direct || attribute.attr.starts_with('_'))
             && resolver.unknown(&attribute.value)
         {
@@ -407,15 +413,13 @@ impl Seen {
 
     /// A private name used by a test, by reflection or in an export list can have other callers.
     pub(super) fn outside_use(&mut self, name: &str) {
-        if (self.review_calls || self.checks.contains(&Smell::UnusedReturn))
-            && name.starts_with('_')
-        {
+        if self.tracks_names() && name.starts_with('_') {
             self.outside_uses.insert(name.to_owned());
         }
     }
 
     pub(super) fn test_uses(&mut self, body: &[Stmt], resolver: &Resolver<'_, '_>) {
-        if !self.review_calls && !self.checks.contains(&Smell::UnusedReturn) {
+        if !self.tracks_names() {
             return;
         }
         // A test can import a private function under a public name.
@@ -423,7 +427,7 @@ impl Seen {
         for statement in super::definitions::statements(body) {
             if let Stmt::ImportFrom(import) = statement {
                 for alias in &import.names {
-                    if self.review_calls {
+                    if self.review_calls || self.paths_enabled() {
                         self.tested.insert(alias.name.to_string());
                     }
                     aliases.extend(alias.asname.as_deref());
@@ -437,7 +441,7 @@ impl Seen {
                 && let Some(name) = last_name(expr)
             {
                 // Use a conservative name match. Resolving every public name loads the full test suite.
-                if self.review_calls {
+                if self.review_calls || self.paths_enabled() {
                     self.tested.insert(name.to_owned());
                 }
                 if !self.checks.contains(&Smell::UnusedReturn)
@@ -473,7 +477,8 @@ impl Seen {
                 .map(|class| class.item)
                 .collect(),
         };
-        let mut findings = self.parameters(model, &kinds, below);
+        let mut findings = self.paths(model);
+        findings.extend(self.parameters(model, &kinds, below));
         findings.extend(self.probes(model, &kinds, below));
         findings.extend(self.clients.findings(model));
         findings.extend(self.patterns.findings(model));

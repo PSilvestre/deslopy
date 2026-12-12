@@ -66,9 +66,10 @@ fn usage() -> String {
         "\
 usage: {TOOL} [package_or_module] [--allow <path>] [--baseline <path>]
        [--update-baseline <path>] [--json | --sarif] [--full] [--python <path>]
+       {TOOL} fix --verify <command> [--verify <command> ...] [--python <path>]
 
-Runs the lints on the Python project: the closest directory with a
-pyproject.toml.
+Run the lints in the closest directory with a pyproject.toml.
+The experimental fix command checks temporary copies and prints a unified diff.
 
 options:
   <package_or_module>          check only one package or module (e.g. my_package.io)
@@ -178,6 +179,14 @@ fn main() -> ExitCode {
         println!("{TOOL} {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
+    if let [verb, rest @ ..] = arguments.as_slice()
+        && verb == "fix"
+        && rest.iter().any(|a| {
+            matches!(a.as_str(), "--verify" | "--help" | "-h") || a.starts_with("--verify=")
+        })
+    {
+        return verified_patch(rest);
+    }
     let options = match parse_arguments(&arguments) {
         Ok(options) => options,
         Err(message) => {
@@ -251,4 +260,25 @@ fn run(options: Options) -> Result<bool, Error> {
     };
     print!("{out}");
     Ok(format::passes(&reported, &levels, &passed))
+}
+
+fn verified_patch(args: &[String]) -> ExitCode {
+    let run = || -> Result<_, Error> {
+        let failed = |e| Error::new(format!("cannot run fix with Python: {e}"));
+        let root = model::root(&std::env::current_dir().map_err(failed)?)?;
+        std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
+            .args(["-I", "-c", include_str!("../scripts/verified.py")])
+            .arg(std::env::current_exe().map_err(failed)?)
+            .args(args)
+            .current_dir(root)
+            .status()
+            .map_err(failed)
+    };
+    match run() {
+        Ok(status) => ExitCode::from(u8::from(!status.success())),
+        Err(error) => {
+            eprintln!("{TOOL}: {error}");
+            ExitCode::from(2)
+        }
+    }
 }
