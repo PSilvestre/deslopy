@@ -1463,13 +1463,8 @@ fn chosen_findings(project: &Path, rules: &[&str]) -> Vec<serde_json::Value> {
     let output = run(project, &["--json"]);
     assert_ne!(output.code, Some(2), "{}", output.stderr);
     let report: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
-    report["diagnostics"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|d| rules.iter().any(|rule| d["lint"] == *rule))
-        .cloned()
-        .collect()
+    let hits = report["diagnostics"].as_array().unwrap();
+    hits.iter().filter(|d| rules.iter().any(|rule| d["lint"] == *rule)).cloned().collect()
 }
 
 #[test]
@@ -1998,3 +1993,5 @@ def run(n, args):
 mod design;
 #[path = "end_to_end/experiments.rs"]
 mod experiments;
+#[path = "end_to_end/invariants.rs"]
+mod invariants;

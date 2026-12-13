@@ -50,7 +50,7 @@ pub(crate) fn build(
     let outside = resolve::outside(metadata, &root.join("pyproject.toml").display().to_string())?;
     let root = environment::utf8(root)?;
     let mut db = Db::new(&root);
-    let (paths, pages, complete) = db.project_files(&root);
+    let (paths, pages, declarations, complete) = db.project_files(&root);
     let layout = Layout::new(&root, &paths);
     let site_packages = db.resolve_from(layout.roots, named)?;
     let required = environment::Required::new(metadata, &site_packages, db.python_version())?;
@@ -98,6 +98,7 @@ pub(crate) fn build(
         inherit::read(&resolver, &model.items, &db.parsed(file).syntax().body, &mut inherited);
     }
     model.bases = inherit::merge(&mut model.items, &mut sites, &mut functions, inherited);
+    let mut contracts = validation::invariants::load(&declarations, &root, &mut model)?;
     found.seen.external_uses(metadata, &pages, &model)?;
     for &(file, id, node) in &sources {
         let semantic = db.semantic(file);
@@ -112,6 +113,7 @@ pub(crate) fn build(
         found.seen.ownership(body, &resolver, &origin, &model);
         found.seen.collect_paths(body, &resolver, &origin, &functions, package);
         found.seen.delegates(body, &resolver, &origin, &model, package);
+        contracts.check(&origin, body, parsed.tokens(), &resolver, &model);
         let module = references::Module {
             id,
             node,
@@ -131,9 +133,11 @@ pub(crate) fn build(
         let body = &parsed.syntax().body;
         let semantic = db.semantic(file);
         let resolver = Resolver::new(&semantic, &sites, &values, &outside);
+        contracts.tests(&model.files[id.index()].path, body);
         found.seen.test_uses(body, id, &resolver, &model);
         model.findings.extend(clocks::find(&semantic, &project, body, &origin));
     }
+    model.findings.extend(contracts.finish());
     model.findings.extend(found.switches.settle(&model, &subclasses));
     model.findings.extend(found.overrides.settle(&model, &subclasses));
     model.findings.extend(hierarchies::find(&found.classes, &model, &subclasses));

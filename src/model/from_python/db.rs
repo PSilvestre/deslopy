@@ -71,14 +71,15 @@ impl Db {
         }
     }
 
-    /// Python sources and API pages share the same ignore rules and directory walk.
+    /// Python sources, invariants and API pages share the same ignore rules and directory walk.
     pub(super) fn project_files(
         &self,
         root: &SystemPath,
-    ) -> (Vec<SystemPathBuf>, Vec<SystemPathBuf>, bool) {
+    ) -> (Vec<SystemPathBuf>, Vec<SystemPathBuf>, Vec<SystemPathBuf>, bool) {
         let complete = AtomicBool::new(true);
         let found = Mutex::new(Vec::new());
         let pages = Mutex::new(Vec::new());
+        let declarations = Mutex::new(Vec::new());
         self.system.walk_directory(root).standard_filters(true).run(|| {
             Box::new(|entry| {
                 let entry = match entry {
@@ -98,6 +99,9 @@ impl Db {
                 if entry.file_type().is_file() {
                     let files = match path.extension() {
                         Some("py") => &found,
+                        Some("toml") if path.file_name() == Some("invariants.toml") => {
+                            &declarations
+                        }
                         Some("md" | "rst") if api_page(root, path) => &pages,
                         _ => return WalkState::Continue,
                     };
@@ -108,7 +112,9 @@ impl Db {
         });
         let mut found = found.into_inner().expect("no walker panics");
         found.sort();
-        (found, pages.into_inner().expect("no walker panics"), complete.into_inner())
+        let mut declarations = declarations.into_inner().expect("no walker panics");
+        declarations.sort();
+        (found, pages.into_inner().expect("no walker panics"), declarations, complete.into_inner())
     }
 
     /// Makes imports resolve from `roots`, the first-party roots, then from

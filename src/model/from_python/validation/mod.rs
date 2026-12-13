@@ -15,6 +15,7 @@ use ruff_text_size::{Ranged, TextSize};
 mod clients;
 mod delegation;
 mod documentation;
+pub(super) mod invariants;
 mod ownership;
 mod paths;
 mod patterns;

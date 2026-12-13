@@ -66,6 +66,26 @@ macro_rules! rules {
 }
 
 rules! {
+    InvariantWrite, "invariant-write", Error, "Code outside the declared writers changes a protected field"
+        => InvariantWrite, "also at", "route the update through a declared writer";
+    InvariantRead, "invariant-read", Error, "Code outside the declared readers reads a protected field"
+        => InvariantRead, "also at", "use the operation that owns this decision";
+    InvariantEscape, "invariant-escape", Warn, "A method returns a protected mutable container directly"
+        => InvariantEscape, "also at", "return an immutable view or expose the operation the caller needs";
+    ImmutableField, "immutable-field", Error, "Code changes a protected field outside initialization"
+        => ImmutableField, "also at", "set the field on the new instance in its initializer";
+    InvariantConstruction, "invariant-construction", Error, "Code constructs a protected type outside its declared factories"
+        => InvariantConstruction, "also at", "use a declared factory so it can enforce the guarantee";
+    ForbiddenCall, "forbidden-call", Error, "Code calls a forbidden operation within the declared boundary"
+        => ForbiddenCall, "also at", "use the supported operation for this boundary";
+    StaleInvariant, "stale-invariant", Error, "An invariant names a missing, ambiguous or unsuitable symbol"
+        => StaleInvariant, "also at", "check the symbol and its role in the guarantee";
+    DuplicateInvariant, "duplicate-invariant", Error, "Two files declare the same invariant ID"
+        => DuplicateInvariant, "also at", "keep one declaration at the narrowest shared boundary";
+    UncheckedInvariant, "unchecked-invariant", Warn, "An invariant has no test or names a missing test"
+        => UncheckedInvariant, "also at", "name a test that exercises the guarantee through the public API";
+    UnknownInvariant, "unknown-invariant", Error, "A reliance comment names an unknown invariant"
+        => UnknownInvariant, "also at", "correct the ID or restore the guarantee before relying on it";
     ModuleCycle, "module-cycle", Error, "Modules depend on each other in a cycle";
     Tangle, "tangle", Error, "Items depend on each other in a cycle across modules or beyond what fits in mind";
     FieldLeak, "field-leak", Error, "A class attribute is worked on outside its class";

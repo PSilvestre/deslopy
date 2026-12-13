@@ -3,6 +3,125 @@
 What each lint finds, and what it misses. The [README](../README.md#lints) gives the default
 level of each.
 
+## Project invariants
+
+Use `invariants.toml` to keep an operation at one boundary.
+For example, booking checks for overlapping slots. Every query can then sum their durations directly.
+
+```toml
+[TL-1]
+statement = "Accepted slots have positive duration and never overlap."
+protects = ["timeline.Timeline._slots"]
+writers = ["timeline.Timeline.__init__", "timeline.Timeline.book"]
+dependents = ["timeline.Timeline.busy"]
+tests = ["test_timeline.py::TestTimeline::test_bookings"]
+simplification = "Busy time is the sum of durations. Queries need no interval merge."
+```
+
+Try the [example project](../skills/invariants/example) with `deslopy --full` and `python -m unittest` in that directory.
+A new method that calls `self._slots.clear()` triggers `invariant-write`.
+A bug in the overlap calculation belongs in the behaviour test.
+Keep checks at input boundaries, including loading from storage.
+Trace other writers and run the tests before simplifying a consumer.
+
+### Where to put a record
+
+The normal project scan reads files named exactly `invariants.toml` under the project root.
+The usual ignore rules apply. The scan skips virtual environments.
+A package can have its own file without a root file.
+Keep each record in one place. Package declarations add constraints to the project.
+All applicable records must hold. An inner declaration cannot relax an outer permission.
+
+- A field or class restriction follows the symbol across the project, including callers outside the package.
+- A call ban applies to callers in the declaring directory and its descendants.
+- A scoped run reports code violations in the selected package or module. Run the whole project to check the records.
+- The checks apply to production code. Deslopy uses test files to locate the listed tests.
+
+Use one table per invariant. IDs accept ASCII letters, digits, hyphens, and underscores.
+Use dotted names as Python imports them. Omit `src` when it only holds packages.
+A short name such as `Timeline.book` must identify one item in the project. Qualified names take precedence.
+Use the defining symbol even when consumers import it under an alias.
+
+| Key | Meaning |
+| --- | --- |
+| `statement` | Required text about the guarantee and its lifetime. |
+| `simplification` | Optional text about the code the guarantee removes. Diagnostics include it. |
+| `protects` | Fields for access rules, or classes for construction rules. |
+| `writers` | Functions or methods that can update the fields. Include explicit initializers. |
+| `readers` | Functions or methods that can read the fields. Include writers that also read them. |
+| `immutable_after` | Only `"__init__"`. Allow writes to the new receiver in its class's initializer. Use instead of `writers`. |
+| `constructors` | Functions or methods that may directly construct the protected classes. |
+| `forbidden_calls` | Project functions, methods or classes that this directory cannot call. |
+| `dependents` | Optional project functions, classes or methods to review when the guarantee changes. |
+| `tests` | Root-relative test IDs such as `tests/test_cart.py::test_total` or `tests/test_cart.py::TestCart::test_total`. |
+
+Use arrays of strings except for `statement`, `simplification`, and `immutable_after`.
+Omit an unrestricted permission. An empty permission list denies that operation to everyone.
+A record needs a field restriction, a construction restriction, or a call ban.
+Separate field and class restrictions into different records.
+Malformed TOML, unknown keys, and invalid combinations stop the scan with exit status 2.
+
+### Access and construction
+
+```toml
+[PRICE-1]
+statement = "Each price has a fixed currency."
+protects = ["shop.price.Price.currency"]
+immutable_after = "__init__"
+tests = ["tests/test_price.py::test_currency"]
+
+[PRICE-2]
+statement = "The factory checks amounts before it creates a price."
+protects = ["shop.price.Price"]
+constructors = ["shop.price.parse_price"]
+tests = ["tests/test_price.py::test_invalid_amount"]
+```
+
+- `invariant-write` checks direct assignment, deletion, augmented assignment and indexed updates.
+  It also checks common built-in list, dictionary, set and byte array mutations.
+- `invariant-read` checks direct field loads. The check treats a detected mutation as a write.
+  A separate read in the same statement still counts.
+- `immutable-field` applies the write check outside initialization.
+  An annotation without a value and a dataclass field declaration are declarations.
+  Generated assignments and the runtime order of calls remain outside the analysis.
+- `invariant-escape` warns when code directly returns a protected mutable built-in container.
+  A caller could update it without going through a writer. Consider returning an immutable value or a snapshot.
+- `invariant-construction` checks direct calls of the protected class, including `cls()` in a class method.
+  A type annotation alone has no effect.
+
+Deslopy checks literal-name calls to the built-ins `getattr`, `setattr`, and `delattr` when it resolves the receiver.
+It cannot trace every alias, mutation through a returned object, reflective access, external client, or native extension.
+The checks cannot prove a semantic guarantee such as sorted order or a successful validation on every path.
+
+### Forbidden calls
+
+For example, put this record in `src/shop/views/invariants.toml` to keep parsing out of rendering code.
+
+```toml
+[VIEW-1]
+statement = "Views receive prices that the service has already parsed."
+forbidden_calls = ["shop.price.parse_price"]
+tests = ["tests/test_views.py::test_price_display"]
+```
+
+`forbidden-call` checks resolved calls in this directory tree. The service can still call the parser elsewhere.
+The target must be a project symbol. A comment, import, or reference alone does not trigger this rule.
+
+### Record checks
+
+- `duplicate-invariant` reports repeated IDs across files. TOML rejects a repeated table within one file.
+- `stale-invariant` reports an ambiguous, missing, or unsuitable project symbol.
+- `unchecked-invariant` warns for missing tests or an empty test list.
+  It looks for a function or method whose name starts with `test` in the named test file.
+  It does not run tests, evaluate commands, or check coverage.
+- `unknown-invariant` reports a comment such as `# relies on TL-1: no double counting` when that ID is absent.
+  The marker is optional. Deslopy checks markers when the project declares at least one invariant.
+
+Use the normal lint levels, baselines, and output formats.
+To check TOML-only changes in pre-commit, override the hook's file selection with
+`types: [file]` and `files: '([.]py$|(^|/)invariants[.]toml$)'`.
+Run a full scan in CI to cover deletions too.
+
 ## Limits
 
 A project sets each limit in its `pyproject.toml`, under `[tool.deslopy.limits]`:

@@ -11,6 +11,13 @@ use super::{Diagnostic, Lint, Location, Picture, files_where, listed};
 use crate::limits::Limit;
 use crate::model::{File, FileId, Model};
 
+fn sources(model: &Model) -> impl Iterator<Item = &File> {
+    model
+        .files
+        .iter()
+        .filter(|file| std::path::Path::new(&file.path).extension().is_some_and(|ext| ext == "py"))
+}
+
 pub(super) fn check(model: &Model) -> Vec<Diagnostic> {
     let concerned = |file: &File| model.in_scope(file.module);
     let mut diagnostics: Vec<Diagnostic> = model
@@ -22,7 +29,7 @@ pub(super) fn check(model: &Model) -> Vec<Diagnostic> {
         .collect();
     // By directory, its members, and whether each file below it is in scope.
     let mut directories: BTreeMap<&str, (BTreeSet<&str>, bool)> = BTreeMap::new();
-    for file in &model.files {
+    for file in sources(model) {
         for (directory, member) in holders(&file.path) {
             let (members, within) =
                 directories.entry(directory).or_insert_with(|| (BTreeSet::new(), true));
@@ -92,7 +99,7 @@ fn wide_directory(model: &Model, directory: &str, members: &BTreeSet<&str>) -> D
         })
         .collect();
     // The file of the package it is, if it is one, else its first file.
-    let below = model.files.iter().map(|file| &file.path).filter(|path| path.starts_with(&inside));
+    let below = sources(model).map(|file| &file.path).filter(|path| path.starts_with(&inside));
     let declaring = if members.contains("__init__.py") {
         Some(format!("{inside}__init__.py"))
     } else {

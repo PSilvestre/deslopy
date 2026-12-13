@@ -60,6 +60,27 @@ deslopy: 7 errors, 2 warnings, well done!
   It treats unknown conditions, such as a Python patch version, as possible requirements.
 - `--python PATH`, or `python` in `[tool.deslopy.environment]`, names another environment.
 
+## Project invariants
+
+Add `invariants.toml` at the project root or in a package. Run `deslopy` as usual.
+Without a declaration file, the invariant checks stay silent.
+
+```toml
+[TL-1]
+statement = "Accepted slots have positive duration and never overlap."
+protects = ["timeline.Timeline._slots"]
+writers = ["timeline.Timeline.__init__", "timeline.Timeline.book"]
+dependents = ["timeline.Timeline.busy"]
+tests = ["test_timeline.py::TestTimeline::test_bookings"]
+simplification = "Busy time is the sum of durations. Queries need no interval merge."
+```
+
+Deslopy flags a caller that appends a slot directly. The test checks that booking rejects overlaps.
+Deslopy never runs the test or assumes the statement is true.
+
+See the [file format and limits](https://github.com/PSilvestre/deslopy/blob/main/docs/lints.md#project-invariants)
+and the [invariants skill with a runnable example](https://github.com/PSilvestre/deslopy/tree/main/skills/invariants).
+
 ## Simplification experiments
 
 Enable the [experimental project checks](docs/lints.md#unreachable-subsystem) in `pyproject.toml`.
@@ -167,6 +188,16 @@ Coding agents, in `AGENTS.md`:
 
 | Lint | Finds | Default |
 | --- | --- | --- |
+| `invariant-write` | Code outside the declared writers changes a protected field. | error |
+| `invariant-read` | Code outside the declared readers reads a protected field. | error |
+| `invariant-escape` | A method returns a protected mutable container directly. | warn |
+| `immutable-field` | Code changes a protected field outside initialization. | error |
+| `invariant-construction` | Code constructs a protected type outside its declared factories. | error |
+| `forbidden-call` | Code calls a forbidden operation within the declared boundary. | error |
+| `stale-invariant` | An invariant names a missing, ambiguous or unsuitable symbol. | error |
+| `duplicate-invariant` | Two files declare the same invariant ID. | error |
+| `unchecked-invariant` | An invariant has no test or names a missing test. | warn |
+| `unknown-invariant` | A reliance comment names an unknown invariant. | error |
 | `module-cycle` | Sibling modules that use each other in a circle. | error |
 | `tangle` | Things that know each other in a circle, across modules or more than 5 of them. | error |
 | `field-leak` | Code outside a class that works on an attribute the class guards. | error |
