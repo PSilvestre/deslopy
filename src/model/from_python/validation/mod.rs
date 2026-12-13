@@ -384,6 +384,18 @@ impl Seen {
         resolver: &Resolver<'_, '_>,
     ) {
         let operands: &[Expr] = match expr {
+            Expr::Attribute(attr)
+                if attr.ctx.is_store() && self.checks.contains(&Smell::ScatteredInvariant) =>
+            {
+                if let Some(function) = holder
+                    && !matches!(parents.last(), Some(AnyNodeRef::StmtAnnAssign(a)) if a.value.is_none())
+                    && let Some(field) =
+                        resolver.defined(attr.attr.start()).or_else(|| resolver.single(expr))
+                {
+                    self.patterns.assignment(field, function);
+                }
+                return;
+            }
             // An identity is no fact of the types, but `is None` is.
             Expr::Compare(compare)
                 if compare.ops.iter().any(|op| matches!(op, CmpOp::Is | CmpOp::IsNot))

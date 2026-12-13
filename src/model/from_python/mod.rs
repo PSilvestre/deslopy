@@ -58,7 +58,6 @@ pub(crate) fn build(
     let mut model = Model { complete: complete && environment, ..Model::default() };
     model.readme = super::readme(root.as_std_path(), &mut model.complete);
     let field_checks = validation::field_checks(&checks);
-    let mut found = references::Found::new(checks);
     // The non-test files and the test files, each with its id and module.
     let (mut project, mut sources, mut tests) = (HashSet::new(), Vec::new(), Vec::new());
     for (path, (relative, module)) in paths.iter().zip(layout.files) {
@@ -98,7 +97,9 @@ pub(crate) fn build(
         inherit::read(&resolver, &model.items, &db.parsed(file).syntax().body, &mut inherited);
     }
     model.bases = inherit::merge(&mut model.items, &mut sites, &mut functions, inherited);
-    let mut contracts = validation::invariants::load(&declarations, &root, &mut model)?;
+    let mut contracts =
+        validation::invariants::load(&declarations, &root, &mut model, &checks, metadata)?;
+    let mut found = references::Found::new(checks);
     found.seen.external_uses(metadata, &pages, &model)?;
     for &(file, id, node) in &sources {
         let semantic = db.semantic(file);
@@ -137,7 +138,8 @@ pub(crate) fn build(
         found.seen.test_uses(body, id, &resolver, &model);
         model.findings.extend(clocks::find(&semantic, &project, body, &origin));
     }
-    model.findings.extend(contracts.finish());
+    let violations = contracts.finish(&model);
+    model.findings.extend(violations);
     model.findings.extend(found.switches.settle(&model, &subclasses));
     model.findings.extend(found.overrides.settle(&model, &subclasses));
     model.findings.extend(hierarchies::find(&found.classes, &model, &subclasses));

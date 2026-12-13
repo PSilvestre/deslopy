@@ -66,9 +66,16 @@ struct Site {
 }
 
 #[derive(Default)]
-pub(super) struct Patterns(BTreeMap<Pattern, BTreeMap<ItemId, Site>>);
+pub(super) struct Patterns {
+    sites: BTreeMap<Pattern, BTreeMap<ItemId, Site>>,
+    writers: BTreeMap<ItemId, BTreeSet<ItemId>>,
+}
 
 impl Patterns {
+    pub(super) fn assignment(&mut self, field: ItemId, holder: ItemId) {
+        self.writers.entry(field).or_default().insert(holder);
+    }
+
     pub(super) fn read(
         &mut self,
         rules: &Checks,
@@ -83,7 +90,7 @@ impl Patterns {
         let mut add = |pattern, role, at: TextRange| {
             let calls = matches!(pattern, Pattern::Unpacked(..));
             let line = resolver.line(at);
-            let site = self.0.entry(pattern).or_default().entry(item).or_insert_with(|| Site {
+            let site = self.sites.entry(pattern).or_default().entry(item).or_insert_with(|| Site {
                 at: (file, line),
                 quote: resolver.quote(at),
                 role,
@@ -141,7 +148,7 @@ impl Patterns {
         model: &Model,
         required_calls: impl Fn(ItemId, &[(Slot, String)]) -> Option<usize>,
     ) -> Vec<Finding> {
-        self.0
+        self.sites
             .into_iter()
             .filter_map(|(pattern, sites)| {
                 let count = sites.values().map(|s| 1 + s.other.len()).sum::<usize>();
@@ -167,6 +174,7 @@ impl Patterns {
                         return None;
                     }
                 }
+                let notes = pattern.writers(model, &sites, &self.writers);
                 let (smell, detail) = pattern.describe(model, &sites)?;
                 let (&first, site) =
                     sites.iter().find(|(id, _)| model.in_scope(model.items[id.index()].owner))?;
@@ -192,7 +200,7 @@ impl Patterns {
                                 .chain(s.other.iter().map(|&line| (s.at.0, line)))
                         })
                         .collect(),
-                    notes: Vec::new(),
+                    notes,
                     kinds: Vec::new(),
                 })
             })
@@ -201,6 +209,26 @@ impl Patterns {
 }
 
 impl Pattern {
+    fn writers(
+        &self,
+        model: &Model,
+        sites: &BTreeMap<ItemId, Site>,
+        assignments: &BTreeMap<ItemId, BTreeSet<ItemId>>,
+    ) -> Vec<String> {
+        let Pattern::Invariant(field, ..) = self else { return Vec::new() };
+        let Some(writers) = assignments.get(field) else { return Vec::new() };
+        let mut names: Vec<_> = writers.iter().map(|&id| model.qualified(id)).collect();
+        names.sort_unstable();
+        let modules = sites.values().map(|site| site.at.0).collect::<BTreeSet<_>>();
+        vec![format!(
+            "{} guards across {} modules. Review {} before moving validation. Direct assignments occur in {}",
+            sites.len(),
+            modules.len(),
+            crate::words::counted(names.len(), "writer"),
+            crate::words::listed(&names)
+        )]
+    }
+
     fn describe(self, model: &Model, sites: &BTreeMap<ItemId, Site>) -> Option<(Smell, String)> {
         let roles = || {
             let names: BTreeSet<_> = sites.values().map(|s| s.role.as_str()).collect();

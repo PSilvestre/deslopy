@@ -86,6 +86,26 @@ rules! {
         => UncheckedInvariant, "also at", "name a test that exercises the guarantee through the public API";
     UnknownInvariant, "unknown-invariant", Error, "A reliance comment names an unknown invariant"
         => UnknownInvariant, "also at", "correct the ID or restore the guarantee before relying on it";
+    RedundantSort, "redundant-sort", Off, "A consumer sorts a field declared sorted"
+        => RedundantSort, "also at", "check the ordering and preserve any required copy";
+    RedundantDedup, "redundant-dedup", Off, "A consumer counts distinct values in a field declared unique"
+        => RedundantDedup, "also at", "check equality semantics before counting the field directly";
+    RedundantGuard, "redundant-guard", Off, "A consumer checks a declared field guarantee again"
+        => RedundantGuard, "also at", "keep input validation and check failure paths before removing the guard";
+    RedundantCopy, "redundant-copy", Off, "A consumer copies a field declared immutable"
+        => RedundantCopy, "also at", "check identity and ownership before sharing the value";
+    RedundantNormalization, "redundant-normalization", Off, "A consumer normalizes a field already in the declared form"
+        => RedundantNormalization, "also at", "check the writer and use its canonical value";
+    UnusedPermission, "unused-permission", Off, "A permitted operation has no resolved use"
+        select UnusedPermission, "also at", "check indirect calls before removing this permission";
+    StaleDependent, "stale-dependent", Off, "A dependent has no resolved path to the guarantee"
+        select StaleDependent, "also at", "review indirect uses before removing this dependent";
+    InvariantBypass, "invariant-bypass", Off, "A local alias can bypass field ownership"
+        => InvariantBypass, "also at", "keep changes inside the owner and avoid returning mutable aliases";
+    UnprotectedConstruction, "unprotected-construction", Off, "A direct allocation bypasses a protected factory"
+        => UnprotectedConstruction, "also at", "restore through a declared factory and validate external data";
+    InvariantWeakening, "invariant-weakening", Off, "A change relaxes an invariant"
+        select InvariantWeakening, "also at", "check dependents before granting more access or removing a guarantee";
     ModuleCycle, "module-cycle", Error, "Modules depend on each other in a cycle";
     Tangle, "tangle", Error, "Items depend on each other in a cycle across modules or beyond what fits in mind";
     FieldLeak, "field-leak", Error, "A class attribute is worked on outside its class";

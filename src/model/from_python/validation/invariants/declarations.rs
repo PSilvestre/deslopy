@@ -1,8 +1,9 @@
 //! Parse strictly. An omitted permission leaves access open. An empty list denies it.
-use super::{Contracts, Record};
+mod changes;
+use super::{Contracts, Record, properties::Property, review::Review};
 use crate::Error;
 use crate::model::from_python::Origin;
-use crate::model::{File, FileId, ItemId, ItemKind, Model, Smell, Tree};
+use crate::model::{Checks, File, FileId, ItemId, ItemKind, Model, Smell, Tree};
 use ruff_db::system::{SystemPath, SystemPathBuf};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -15,6 +16,8 @@ struct Declaration {
     simplification: Option<String>,
     #[serde(default)]
     protects: Vec<String>,
+    #[serde(default)]
+    properties: Vec<Property>,
     writers: Option<Vec<String>>,
     readers: Option<Vec<String>>,
     constructors: Option<Vec<String>>,
@@ -38,6 +41,9 @@ impl Declaration {
             && (phase != "__init__" || self.writers.is_some())
         {
             return Err("immutable_after accepts only \"__init__\" and excludes writers");
+        }
+        if !self.properties.is_empty() && self.writers.is_none() && self.immutable_after.is_none() {
+            return Err("properties require writers or immutable_after");
         }
         let fields =
             self.writers.is_some() || self.readers.is_some() || self.immutable_after.is_some();
@@ -72,6 +78,16 @@ impl Names {
         names
     }
 
+    fn suggest<'a>(&'a self, name: &str, kinds: &[ItemKind], model: &Model) -> Option<&'a str> {
+        let mut candidates = self.full.iter().filter_map(|(full, id)| {
+            let item = &model.items[id.as_ref()?.index()];
+            (kinds.contains(&item.kind) && (near(name, full) || near(name, &item.name)))
+                .then_some(full.as_str())
+        });
+        let first = candidates.next()?;
+        candidates.next().is_none().then_some(first)
+    }
+
     fn get(&self, name: &str) -> Option<ItemId> {
         self.full.get(name).or_else(|| self.short.get(name)).copied().flatten()
     }
@@ -81,11 +97,16 @@ pub(in crate::model::from_python) fn load(
     paths: &[SystemPathBuf],
     root: &SystemPath,
     model: &mut Model,
+    checks: &Checks,
+    metadata: &toml::Table,
 ) -> Result<Contracts, Error> {
     if paths.is_empty() {
         return Ok(Contracts::default());
     }
-    let mut contracts = Contracts::default();
+    let mut contracts = Contracts { review: Review::new(checks), ..Contracts::default() };
+    let compare = checks.contains(&Smell::InvariantWeakening)
+        && model.scope.is_none()
+        && crate::setting(metadata, "history").and_then(toml::Value::as_bool) != Some(false);
     let names = Names::new(model);
     for path in paths {
         let relative =
@@ -100,9 +121,15 @@ pub(in crate::model::from_python) fn load(
         let file = FileId::new(model.files.len());
         let node = Tree::root();
         model.files.push(File { path: relative.clone(), module: node, lines: 0 });
+        if compare {
+            for hit in
+                changes::compare(root.as_std_path(), &relative, file, &records, metadata, &text)?
+            {
+                contracts.report(hit);
+            }
+        }
         for (key, declaration) in records {
-            let line = u32::try_from(text[..key.span().start].matches('\n').count() + 1)
-                .unwrap_or(u32::MAX);
+            let line = line(&text, &key);
             let name = key.into_inner();
             if name.is_empty()
                 || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
@@ -118,6 +145,9 @@ pub(in crate::model::from_python) fn load(
                 simplification: declaration.simplification.clone(),
                 directory: directory.clone(),
                 tests: declaration.tests.clone(),
+                properties: declaration.properties.clone(),
+                subjects: HashSet::new(),
+                dependents: HashSet::new(),
             };
             declaration.register(record, &mut contracts, &names, model);
         }
@@ -126,8 +156,15 @@ pub(in crate::model::from_python) fn load(
 }
 
 impl Declaration {
-    fn register(&self, record: Record, contracts: &mut Contracts, names: &Names, model: &Model) {
+    fn register(
+        &self,
+        mut record: Record,
+        contracts: &mut Contracts,
+        names: &Names,
+        model: &Model,
+    ) {
         let mut restrictions = Vec::new();
+        let mut invalid = false;
         let mut resolve = |field: &str, entries: &[String], kinds: &[ItemKind]| {
             let mut ids = HashSet::new();
             for name in entries {
@@ -136,19 +173,24 @@ impl Declaration {
                 {
                     ids.insert(item);
                 } else {
-                    contracts.report(record.issue(
+                    invalid = true;
+                    let mut issue = record.issue(
                         Smell::StaleInvariant,
                         &format!("{field} {name}"),
                         &format!(
                             "cannot resolve `{name}` in `{field}` to one suitable project symbol"
                         ),
-                    ));
+                    );
+                    if let Some(suggestion) = names.suggest(name, kinds, model) {
+                        issue.notes.push(format!("did you mean `{suggestion}`?"));
+                    }
+                    contracts.report(issue);
                 }
             }
             ids
         };
         let callable = [ItemKind::Function, ItemKind::Type];
-        resolve("dependents", &self.dependents, &callable);
+        let dependents = resolve("dependents", &self.dependents, &callable);
         for item in resolve("forbidden_calls", &self.forbidden_calls, &callable) {
             restrictions.push((item, Smell::ForbiddenCall, HashSet::new()));
         }
@@ -170,6 +212,76 @@ impl Declaration {
                 restrictions.push((item, smell, allowed.clone()));
             }
         }
+        if invalid {
+            record.properties.clear();
+        } else {
+            record.dependents = dependents;
+        }
+        record.subjects = restrictions.iter().map(|r| r.0).collect();
         contracts.register(record, model, restrictions);
     }
+}
+
+// One insertion, deletion, substitution or adjacent transposition.
+fn near(a: &str, b: &str) -> bool {
+    if a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let (a, b) = if a.len() >= b.len() {
+        (a.as_bytes(), b.as_bytes())
+    } else {
+        (b.as_bytes(), a.as_bytes())
+    };
+    let i = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    if a.len() != b.len() {
+        return a[i + 1..] == b[i..];
+    }
+    i < a.len()
+        && (a[i + 1..] == b[i + 1..]
+            || (i + 1 < a.len()
+                && a[i] == b[i + 1]
+                && a[i + 1] == b[i]
+                && a[i + 2..] == b[i + 2..]))
+}
+
+impl Declaration {
+    fn relaxations(&self, after: &Self) -> Vec<String> {
+        let mut changes = Vec::new();
+        for (label, old, new) in [
+            ("writers", &self.writers, &after.writers),
+            ("readers", &self.readers, &after.readers),
+            ("constructors", &self.constructors, &after.constructors),
+        ] {
+            let Some(old) = old else { continue };
+            if let Some(new) = new {
+                for name in new.iter().filter(|id| !old.contains(id)) {
+                    changes.push(format!("added `{name}` to {label}"));
+                }
+            } else if label != "writers" || after.immutable_after.is_none() {
+                changes.push(format!("removed {label} restriction"));
+            }
+        }
+        for (label, old, new) in [
+            ("protects", &self.protects, &after.protects),
+            ("forbidden_calls", &self.forbidden_calls, &after.forbidden_calls),
+        ] {
+            for name in old.iter().filter(|id| !new.contains(id)) {
+                changes.push(format!("removed `{name}` from {label}"));
+            }
+        }
+        if self.immutable_after.is_some()
+            && after.immutable_after.is_none()
+            && after.writers.as_ref().is_none_or(|v| !v.is_empty())
+        {
+            changes.push("removed immutable_after".to_owned());
+        }
+        if self.properties.iter().any(|p| !after.properties.contains(p)) {
+            changes.push("removed a declared property".to_owned());
+        }
+        changes
+    }
+}
+
+fn line(text: &str, key: &Spanned<String>) -> u32 {
+    u32::try_from(text[..key.span().start].matches('\n').count() + 1).unwrap_or(u32::MAX)
 }

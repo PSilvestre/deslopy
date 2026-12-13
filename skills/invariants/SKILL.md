@@ -13,9 +13,18 @@ Keep a record only when it protects a useful boundary.
 
 Use the project's normal deslopy binary. Older releases silently ignore the file.
 Check that the `--sarif` rule list includes `invariant-write`. A clean result alone proves nothing.
-If the installed version lacks the rule, use a local deslopy checkout.
+For property suggestions, also check for `redundant-sort`.
+If the project binary lacks a required rule, check for a preview at `~/.local/share/deslopy/bin/deslopy`.
+Otherwise use a local deslopy checkout.
 Run `cargo build --profile quick` there. Invoke its absolute `target/quick/deslopy` path from the Python project.
 Use the project's interpreter with `--python` when necessary.
+
+## Find a useful boundary
+
+Look for several consumers repeating the same operation on the same field.
+In a temporary copy, enable `scattered-invariant = "warn"` under `[tool.deslopy.lints]`.
+Follow its list of direct assignments. Check for mutation through other paths before moving validation.
+If the consumers need different policies, keep them separate.
 
 ## Establish the guarantee
 
@@ -46,11 +55,34 @@ The [test](example/test_timeline.py) checks adjacent bookings, invalid input, an
 - List affected functions or classes in `dependents`. Use `# relies on TL-1: reason` where an omission needs explanation.
 - Use root-relative test IDs such as `test_timeline.py::TestTimeline::test_bookings` in `tests`. Run the tests separately.
 
+## Review consumer work
+
+Use the [schema](invariants.schema.json) for completion. Add `properties` only when all protected fields meet every claim.
+In the [catalog](example/catalog.py), the loader rejects empty input, removes duplicates and sorts IDs.
+The constructor stores an immutable tuple. [The tests](example/test_catalog.py) also change the original input.
+Consumers can count IDs directly. A display that needs descending order must still sort.
+
+Try the relevant warning under `[tool.deslopy.lints]` in a temporary copy.
+
+| Claim | Warning | Check before simplifying |
+| --- | --- | --- |
+| `sorted` | `redundant-sort` | Preserve the result type and any necessary copy. |
+| `unique` | `redundant-dedup` | Check equality semantics before replacing `len(set(ids))`. |
+| `non-null`, `non-empty`, `positive` | `redundant-guard` | Exercise rejection and recovery at the writer. |
+| `immutable` | `redundant-copy` | Check nested state, identity and custom copy methods. |
+| `stripped`, `lowercase` | `redundant-normalization` | Match the writer's exact string operation. |
+
+A field that cannot be reassigned can still hold mutable data.
+A claim guides review. Never remove a check on the strength of a declaration alone.
+
 ## Review and verify
 
 Run `deslopy --full` from the project. Check that the scan is complete. Also run the relevant behaviour tests.
 Try a deliberate bypass in a temporary copy. Confirm that the intended rule reports the correct line.
 A clean scan cannot prove the statement. Dynamic dispatch, escaped aliases, and external writers can bypass static analysis.
 
+For permission changes, enable `invariant-weakening` against the review base and inspect each additional writer.
+Use `invariant-bypass` and `unprotected-construction` to check aliases and direct allocation.
+Treat `unused-permission` and `stale-dependent` as leads. Check callbacks before removing entries.
 When revising a guarantee, review each dependent and test. Restore any checks the new guarantee cannot justify.
 Report what became simpler, what enforces it, what you tested, and which gaps remain.

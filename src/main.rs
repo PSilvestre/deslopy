@@ -10,6 +10,7 @@ mod limits;
 mod lint;
 mod model;
 mod rules;
+mod skill;
 mod words;
 
 use std::cmp::Reverse;
@@ -80,6 +81,7 @@ options:
   --full                       show all reports, not only those that matter most
   --python <path>              the Python environment or interpreter that imports
                                resolve from
+  --install-skill <skills-dir> install the bundled invariants skill and exit
   -V, --version                print the version and exit
   -h, --help                   print this help and exit
 
@@ -176,6 +178,9 @@ fn main() -> ExitCode {
     ) {
         println!("{TOOL} {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
+    }
+    if let Some(status) = skill::install(&arguments) {
+        return status;
     }
     let options = match parse_arguments(&arguments) {
         Ok(options) => options,

@@ -1,6 +1,8 @@
 //! Resolve a project's declarations once. A package can own a field used anywhere.
 mod access;
 mod declarations;
+mod properties;
+mod review;
 pub(in crate::model::from_python) use declarations::load;
 
 use crate::model::from_python::{Origin, Resolver};
@@ -16,6 +18,9 @@ struct Record {
     simplification: Option<String>,
     directory: String,
     tests: Vec<String>,
+    properties: Vec<properties::Property>,
+    dependents: HashSet<ItemId>,
+    subjects: HashSet<ItemId>,
 }
 
 impl Record {
@@ -37,6 +42,7 @@ pub(in crate::model::from_python) struct Contracts {
     targets: access::Targets,
     tests: HashSet<String>,
     issues: Vec<Finding>,
+    review: review::Review,
     violations: BTreeMap<(Smell, String), Finding>,
 }
 
@@ -50,6 +56,8 @@ impl Contracts {
         let index = self.records.len();
         let id = &record.origin.name;
         if let Some(&old) = self.ids.get(id) {
+            self.review.block(old);
+            self.review.block(index);
             let other = &self.records[old];
             let file = &model.files[other.origin.file.index()].path;
             let here = &model.files[record.origin.file.index()].path;
@@ -61,6 +69,7 @@ impl Contracts {
         }
         self.ids.insert(id.clone(), index);
         for (item, smell, allowed) in rules {
+            self.review.permit(index, smell, &allowed);
             self.targets.add(model, index, item, smell, allowed);
         }
         self.records.push(record);
@@ -97,7 +106,9 @@ impl Contracts {
                 ));
             }
         }
-        for hit in self.targets.check(&self.records, origin, body, resolver, model) {
+        for hit in
+            self.targets.check(&self.records, origin, body, resolver, model, &mut self.review)
+        {
             self.report(hit);
         }
     }
@@ -135,7 +146,10 @@ impl Contracts {
         }
     }
 
-    pub(in crate::model::from_python) fn finish(mut self) -> Vec<Finding> {
+    pub(in crate::model::from_python) fn finish(mut self, model: &Model) -> Vec<Finding> {
+        for hit in std::mem::take(&mut self.review).finish(&self.records, model) {
+            self.report(hit);
+        }
         for record in self.records {
             if record.tests.is_empty() {
                 self.issues.push(record.issue(

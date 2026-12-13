@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "deslopy invariants",
+  "type": "object",
+  "patternProperties": {
+    "^[a-zA-Z0-9_-]+$": { "$ref": "#/$defs/record" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "text": { "type": "string", "pattern": "\\S" },
+    "symbols": { "type": "array", "items": { "type": "string" } },
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["statement"],
+      "properties": {
+        "statement": { "$ref": "#/$defs/text", "description": "The guarantee and when it holds." },
+        "simplification": { "$ref": "#/$defs/text", "description": "Which caller decision can disappear?" },
+        "protects": { "$ref": "#/$defs/symbols", "description": "Qualified field names or class names." },
+        "writers": { "$ref": "#/$defs/symbols", "description": "Only these functions may mutate protected fields." },
+        "readers": { "$ref": "#/$defs/symbols", "description": "Only these functions may read protected fields." },
+        "constructors": { "$ref": "#/$defs/symbols", "description": "Functions that may construct the protected classes." },
+        "immutable_after": { "const": "__init__", "description": "Only the new instance can be set during initialization." },
+        "forbidden_calls": { "$ref": "#/$defs/symbols", "description": "Project operations banned below this directory." },
+        "dependents": { "$ref": "#/$defs/symbols", "description": "Consumers to review when this guarantee changes." },
+        "tests": { "$ref": "#/$defs/symbols", "description": "Root-relative path.py::Class::test_name or path.py::test_name." },
+        "properties": {
+          "description": "Claims about each protected field. Verify each claim with a behaviour test.",
+          "type": "array",
+          "items": { "enum": ["sorted", "unique", "non-null", "non-empty", "positive", "immutable", "stripped", "lowercase"] }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "required": ["protects"], "properties": { "protects": { "minItems": 1 } } },
+          "then": {
+            "oneOf": [
+              { "required": ["constructors"] },
+              { "anyOf": [{ "required": ["writers"] }, { "required": ["readers"] }, { "required": ["immutable_after"] }] }
+            ]
+          },
+          "else": {
+            "required": ["forbidden_calls"],
+            "properties": { "forbidden_calls": { "minItems": 1 }, "writers": false, "readers": false, "constructors": false, "immutable_after": false }
+          }
+        },
+        { "not": { "required": ["writers", "immutable_after"] } },
+        {
+          "if": { "required": ["properties"], "properties": { "properties": { "minItems": 1 } } },
+          "then": { "anyOf": [{ "required": ["writers"] }, { "required": ["immutable_after"] }] }
+        }
+      ]
+    }
+  }
+}

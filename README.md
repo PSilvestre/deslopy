@@ -79,7 +79,20 @@ Deslopy flags a caller that appends a slot directly. The test checks that bookin
 Deslopy never runs the test or assumes the statement is true.
 
 See the [file format and limits](https://github.com/PSilvestre/deslopy/blob/main/docs/lints.md#project-invariants)
-and the [invariants skill with a runnable example](https://github.com/PSilvestre/deslopy/tree/main/skills/invariants).
+and the [invariants skill with two examples](https://github.com/PSilvestre/deslopy/tree/main/skills/invariants).
+
+Every binary includes the matching skill, examples and editor schema. Installation is optional and works offline.
+
+```sh
+deslopy --install-skill ~/.codex/skills
+deslopy --install-skill ~/.claude/skills
+```
+
+Each command creates an `invariants` directory. It refuses to overwrite existing skills, including shared links.
+To review an upgrade, install into an empty directory first.
+
+Start with `scattered-invariant = "warn"` under `[tool.deslopy.lints]` to locate repeated guards and direct assignments.
+[Experimental checks](https://github.com/PSilvestre/deslopy/blob/main/docs/lints.md#experimental-invariant-checks) can then flag repeated work and changes to permissions.
 
 ## Simplification experiments
 
@@ -198,6 +211,16 @@ Coding agents, in `AGENTS.md`:
 | `duplicate-invariant` | Two files declare the same invariant ID. | error |
 | `unchecked-invariant` | An invariant has no test or names a missing test. | warn |
 | `unknown-invariant` | A reliance comment names an unknown invariant. | error |
+| `redundant-sort` | A consumer sorts a field declared sorted. | off |
+| `redundant-dedup` | A consumer counts distinct values in a field declared unique. | off |
+| `redundant-guard` | A consumer checks a declared field guarantee again. | off |
+| `redundant-copy` | A consumer copies a field declared immutable. | off |
+| `redundant-normalization` | A consumer normalizes a field already in the declared form. | off |
+| `unused-permission` | A permitted operation has no resolved use. | off |
+| `stale-dependent` | A dependent has no resolved path to the guarantee. | off |
+| `invariant-bypass` | A local alias can bypass field ownership. | off |
+| `unprotected-construction` | A direct allocation bypasses a protected factory. | off |
+| `invariant-weakening` | A change relaxes an invariant. | off |
 | `module-cycle` | Sibling modules that use each other in a circle. | error |
 | `tangle` | Things that know each other in a circle, across modules or more than 5 of them. | error |
 | `field-leak` | Code outside a class that works on an attribute the class guards. | error |

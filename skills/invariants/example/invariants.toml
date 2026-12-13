@@ -5,3 +5,18 @@ writers = ["timeline.Timeline.__init__", "timeline.Timeline.book"]
 dependents = ["timeline.Timeline.busy"]
 tests = ["test_timeline.py::TestTimeline::test_bookings"]
 simplification = "Busy time is the sum of durations. Queries need no interval merge."
+
+[CAT-1]
+statement = "The loader rejects empty catalogs and sorts distinct IDs before construction."
+protects = ["catalog.Catalog"]
+constructors = ["catalog.load_catalog"]
+tests = ["test_catalog.py::TestCatalog::test_ids"]
+
+[CAT-2]
+statement = "Every loaded catalog has a nonempty, sorted tuple of distinct IDs."
+protects = ["catalog.Catalog._ids"]
+immutable_after = "__init__"
+properties = ["sorted", "unique", "non-empty", "immutable"]
+dependents = ["catalog.Catalog.count", "catalog.Catalog.first"]
+tests = ["test_catalog.py::TestCatalog::test_ids"]
+simplification = "Count the IDs directly and read the first ID without sorting."

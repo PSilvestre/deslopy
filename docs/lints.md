@@ -47,6 +47,7 @@ Use the defining symbol even when consumers import it under an alias.
 | `statement` | Required text about the guarantee and its lifetime. |
 | `simplification` | Optional text about the code the guarantee removes. Diagnostics include it. |
 | `protects` | Fields for access rules, or classes for construction rules. |
+| `properties` | Optional claims about every protected field. Use with `writers` or `immutable_after`. |
 | `writers` | Functions or methods that can update the fields. Include explicit initializers. |
 | `readers` | Functions or methods that can read the fields. Include writers that also read them. |
 | `immutable_after` | Only `"__init__"`. Allow writes to the new receiver in its class's initializer. Use instead of `writers`. |
@@ -121,6 +122,72 @@ Use the normal lint levels, baselines, and output formats.
 To check TOML-only changes in pre-commit, override the hook's file selection with
 `types: [file]` and `files: '([.]py$|(^|/)invariants[.]toml$)'`.
 Run a full scan in CI to cover deletions too.
+
+### Experimental invariant checks
+
+Each check starts off. Choose the checks you need in `pyproject.toml`.
+
+```toml
+[tool.deslopy.lints]
+scattered-invariant = "warn"
+redundant-sort = "warn"
+redundant-dedup = "warn"
+redundant-guard = "warn"
+redundant-copy = "warn"
+redundant-normalization = "warn"
+unused-permission = "warn"
+stale-dependent = "warn"
+invariant-bypass = "warn"
+unprotected-construction = "warn"
+invariant-weakening = "warn"
+```
+
+Start with [scattered-invariant](#scattered-invariant) to find repeated checks before you declare a guarantee.
+Review the writers it names. Only move checks that apply to all valid instances.
+
+The [catalog example](../skills/invariants/example/catalog.py) puts validation in a loader.
+It rejects empty input and creates an immutable tuple of sorted, distinct IDs.
+The [tests](../skills/invariants/example/test_catalog.py) check the public behaviour after a caller changes the original input.
+The [declarations](../skills/invariants/example/invariants.toml) restrict construction and assignment separately.
+
+```toml
+[CAT-2]
+statement = "Every loaded catalog has a nonempty, sorted tuple of distinct IDs."
+protects = ["catalog.Catalog._ids"]
+immutable_after = "__init__"
+properties = ["sorted", "unique", "non-empty", "immutable"]
+tests = ["test_catalog.py::TestCatalog::test_ids"]
+simplification = "Count the IDs directly and read the first ID without sorting."
+```
+
+| Lint | Declared property | Consumer operation to review |
+| --- | --- | --- |
+| `redundant-sort` | `sorted` | `sorted(self._ids)` without options. Preserve the result type and copy if needed. |
+| `redundant-dedup` | `unique` | `len(set(self._ids))` when the field already has distinct elements. |
+| `redundant-guard` | `non-null`, `non-empty`, `positive` | An early return or raise after `x is None`, `not x` or `x <= 0`, respectively. |
+| `redundant-copy` | `immutable` | `copy.copy(x)` or `copy.deepcopy(x)`. Check identity and nested values. |
+| `redundant-normalization` | `stripped`, `lowercase` | `x.strip()` or `x.lower()` with no arguments. |
+
+Here `x` means a direct field access. Properties describe values after a writer finishes.
+The linter cannot prove them. A field set once can still hold a mutable list.
+Check every claim with behaviour tests. Keep validation where data enters.
+The five suggestions require a complete project scan. They skip the record's writers.
+A detected unauthorised write or mutable escape blocks suggestions for that record.
+
+- `unused-permission` looks for a listed writer, reader or factory with no matching access across the protected symbols.
+- `stale-dependent` follows project references through helpers. It warns when no path connects a dependent to a protected symbol.
+  Both checks require a complete project scan. Review callbacks, external access and dynamic dispatch before deleting entries.
+- `invariant-bypass` checks a single local alias of a protected mutable container for a mutation or return.
+  It skips ambiguous bindings and aliases of aliases.
+- `unprotected-construction` checks direct `__new__(Class)` calls outside the factories. It cannot trace arbitrary deserializers.
+- `invariant-weakening` compares the current declarations with Git `HEAD` on a whole project scan.
+  It checks added permissions, removed restrictions, dropped properties and missing IDs in files that still exist.
+  It compares names as written. Review renames and moves. It skips new files, absent files and projects without Git history.
+  To compare a committed change, set `invariant-base = "origin/main"` under `[tool.deslopy]` and fetch the base in CI.
+  An explicit revision must resolve. Setting `history = false` disables the comparison.
+
+For editor completion, associate `invariants.toml` with the [JSON Schema](../skills/invariants/invariants.schema.json).
+The schema ships with the skill. Deslopy also checks symbol resolution and suggests unambiguous spelling corrections.
 
 ## Limits
 
@@ -983,6 +1050,7 @@ Each guard compares the field with a number or string and raises the same built-
 For example, `config.size < 2` and `self.config.size < 2` can refer to the same field.
 The messages can differ. The check skips compound tests and fallback branches.
 The guard must appear directly in the function body. A nested guard can depend on a caller-specific condition.
+The diagnostic lists direct assignments when it can resolve them. Check for other mutations and external writers.
 Move the rule to the type only if every valid instance must satisfy it.
 
 ## exclusive-fields

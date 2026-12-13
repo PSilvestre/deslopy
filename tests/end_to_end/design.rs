@@ -288,7 +288,7 @@ fn invariant_needs_the_same_resolved_field_across_modules() {
     let root = project("clean", None, "invariant");
     fs::write(
         root.join("types_local.py"),
-        "class Order:\n    total: int\nclass Quote:\n    total: int\n",
+        "class Order:\n    total: int\n    def __init__(self, n: int): self.total = n\n    def reset(self): self.total = 0\nclass Quote:\n    total: int\n",
     )
     .unwrap();
     let body = "from types_local import Order, Quote\ndef validate(order: Order):\n    if order.total < 0: raise ValueError('negative')\n";
@@ -301,6 +301,9 @@ fn invariant_needs_the_same_resolved_field_across_modules() {
     let hits = chosen_findings(&root, &rules);
     assert_eq!(hits.len(), 1);
     assert!(hits[0]["key"].as_str().unwrap().contains("Order.total"));
+    let notes = hits[0]["notes"].to_string();
+    assert!(notes.contains("2 guards across 2 modules"), "{notes}");
+    assert!(notes.contains("Order.__init__") && notes.contains("Order.reset"), "{notes}");
     choose_rules(&root, &RULES);
     assert_eq!(chosen_findings(&root, &rules), hits);
     let conditional = nested.replace("if self.order", "if self.strict:\n            if self.order");
