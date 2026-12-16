@@ -59,6 +59,9 @@ struct Options {
     update_baseline: Option<PathBuf>,
     format: OutputFormat,
     full: bool,
+    coupling: bool,
+    co_reads: Option<PathBuf>,
+    days: Option<std::num::NonZeroU32>,
     python: Option<PathBuf>,
 }
 
@@ -67,16 +70,21 @@ fn usage() -> String {
         "\
 usage: {TOOL} [package_or_module] [--allow <path>] [--baseline <path>]
        [--update-baseline <path>] [--json | --sarif] [--full] [--python <path>]
+       {TOOL} [package_or_module] --coupling [--days N] [--co-reads <path>]
+       [--json | --full] [--python <path>]
 
-Run the lints in the closest directory with a pyproject.toml.
+Use the closest directory with a pyproject.toml.
 
 options:
   <package_or_module>          check only one package or module (e.g. my_package.io)
+  --coupling                   review related modules that change together
+  --days N                     count the last N days for --coupling
+  --co-reads <path>            restrict --coupling to pairs read together (JSON)
   --allow <path>               pass the listed exceptions, each with a reason above it
   --baseline <path>            pass the listed known debt; an entry whose finding
                                is gone fails, until its line is removed
   --update-baseline <path>     write the findings that --allow does not pass to <path>
-  --json                       write diagnostics as JSON to stdout
+  --json                       write results as JSON to stdout
   --sarif                      write diagnostics as SARIF 2.1.0 to stdout
   --full                       show all reports, not only those that matter most
   --python <path>              the Python environment or interpreter that imports
@@ -94,7 +102,10 @@ A flag's value is the next word, or follows `=`: `--allow=<path>`.
 const SCOPE: &str = "<package_or_module>";
 
 /// The flags, and whether each takes a value.
-const FLAGS: [(&str, bool); 7] = [
+const FLAGS: [(&str, bool); 10] = [
+    ("--days", true),
+    ("--coupling", false),
+    ("--co-reads", true),
     ("--allow", true),
     ("--baseline", true),
     ("--update-baseline", true),
@@ -134,7 +145,7 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
             (false, Some(value)) => return Err(format!("'{flag}' takes no value: '{value}'")),
             (false, None) => "",
         };
-        if takes_value && value.is_empty() {
+        if takes_value && value.is_empty() && flag != "--days" {
             return Err(format!("'{flag}' needs a path"));
         }
         match flag {
@@ -144,11 +155,26 @@ fn parse_arguments(arguments: &[String]) -> Result<Options, String> {
             "--json" => options.format = OutputFormat::Json,
             "--sarif" => options.format = OutputFormat::Sarif,
             "--full" => options.full = true,
+            "--coupling" => options.coupling = true,
+            "--days" => {
+                options.days =
+                    Some(value.parse().map_err(|_| "'--days' needs a positive integer")?);
+            }
+            "--co-reads" => options.co_reads = Some(PathBuf::from(value)),
             "--python" => options.python = Some(PathBuf::from(value)),
             _ => unreachable!("{flag} has no meaning"),
         }
     }
+    for flag in ["--co-reads", "--days"] {
+        if given.contains(&flag) && !options.coupling {
+            return Err(format!("'{flag}' requires '--coupling'"));
+        }
+    }
     let exclusive = [
+        ("--coupling", "--sarif"),
+        ("--coupling", "--allow"),
+        ("--coupling", "--baseline"),
+        ("--coupling", "--update-baseline"),
         ("--json", "--sarif"),
         ("--baseline", "--update-baseline"),
         ("--json", "--update-baseline"),
@@ -211,6 +237,9 @@ fn run(options: Options) -> Result<bool, Error> {
     let levels = Levels::read(&project).map_err(failed)?;
     limits::read(&project).map_err(failed)?;
     let asked = history::asked(&project).map_err(failed)?;
+    if options.coupling {
+        return history::review(&root, &project, &options, asked);
+    }
     let log = history::start(&root, asked)?;
     let allow = options.allow.as_deref().map(List::allow).transpose()?;
     let baseline = options.baseline.as_deref().map(List::baseline).transpose()?;

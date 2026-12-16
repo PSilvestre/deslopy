@@ -397,7 +397,7 @@ def two(mode, value):
     );
 }
 
-fn commit_pair(root: &std::path::Path, n: i32, target: i32) {
+pub(super) fn commit_pair(root: &std::path::Path, n: i32, target: i32) {
     fs::write(
         root.join("api.py"),
         format!("from store import load\n\ndef get():\n    return load() + {n}\n"),

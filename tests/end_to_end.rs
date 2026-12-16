@@ -1989,6 +1989,8 @@ def run(n, args):
     assert_eq!(chosen_findings(&root, &REDUCTIONS), [] as [serde_json::Value; 0]);
 }
 
+#[path = "end_to_end/coupling.rs"]
+mod coupling;
 #[path = "end_to_end/design.rs"]
 mod design;
 #[path = "end_to_end/experiments.rs"]

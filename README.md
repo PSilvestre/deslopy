@@ -60,6 +60,23 @@ deslopy: 7 errors, 2 warnings, well done!
   It treats unknown conditions, such as a Python patch version, as possible requirements.
 - `--python PATH`, or `python` in `[tool.deslopy.environment]`, names another environment.
 
+## Review module coupling
+
+Run `deslopy --coupling` to find Python modules that depend on each other and often change together.
+
+```bash
+deslopy orders --coupling --days 7
+deslopy --coupling --full
+deslopy --coupling --co-reads pairs.json --json
+```
+
+The report shows each file's edit count, the joint changes and one resolved reference.
+Use `--json` for all pairs and their joint Git commit IDs.
+Inspect the changes to see if two modules implement the same decision.
+
+The review needs Git history. It runs separately from lint checks and leaves baselines unchanged.
+See [module coupling](docs/lints.md#module-coupling) for ranking, limits and optional session counts.
+
 ## Project invariants
 
 Add `invariants.toml` at the project root or in a package. Run `deslopy` as usual.

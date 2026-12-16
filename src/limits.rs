@@ -46,6 +46,8 @@ limits! {
     SwitchValues, "repeated-switch.values", 2, 2..=usize::MAX;
     ParallelPairs, "parallel-hierarchy.pairs", 3, 2..=usize::MAX;
     PassThroughFunctions, "pass-through-parameter.functions", 3, ANY;
+    CouplingCommits, "coupling.min-commits", 3, ANY;
+    CouplingFiles, "coupling.max-files", 12, ANY;
     HistoryMonths, "history.months", 12, ANY;
     ParagraphWords, "wall-of-text.paragraph-words", 80, ANY;
     ParagraphSentences, "wall-of-text.paragraph-sentences", 6, ANY;

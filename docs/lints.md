@@ -214,6 +214,8 @@ wall-of-text.paragraph-words = 100
 | `repeated-switch.values` | 2 | The fewest enum members or strings that a switch tests. |
 | `parallel-hierarchy.pairs` | 3 | The fewest kinds that two hierarchies share, to be parallel. |
 | `pass-through-parameter.functions` | 3 | The fewest functions in a row that hand a parameter on without a use. |
+| `coupling.min-commits` | 3 | Fewest joint commits for a module pair in `--coupling`. |
+| `coupling.max-files` | 12 | Most non-test Python files in a commit for `--coupling`. |
 | `history.months` | 12 | How far back, from the last commit, the history counts changes. |
 | `wall-of-text.paragraph-words` | 80 | The most words in a paragraph. |
 | `wall-of-text.paragraph-sentences` | 6 | The most sentences in a paragraph. |
@@ -278,6 +280,57 @@ switch code, and says which grows. A fix adds commits too, so:
 - A kind comes in any file. Switch code is only in the files of the finding's switches: a test of
   the same name in other code, such as `"weight"`, is another design.
 - A switch that ends in `assert_never` is the fix for growing switches, and is not reported.
+
+## Module coupling
+
+`deslopy --coupling` reviews Python file pairs. The [change-coupling lint](#change-coupling) checks individual functions.
+The review requires a complete scan and Git history. It respects `history = false` and the shallow clone policy.
+Use `--days 7` for the last week from today. Otherwise, the report uses `history.months` from the last scanned commit.
+
+A pair needs a resolved reference in the current code and at least three joint commits by default.
+A package or module argument keeps a pair if either file is in scope.
+The report counts commits reachable from HEAD, excluding merges.
+It skips commits that touch more than twelve non-test Python files by default.
+It follows Git renames even in skipped commits. A pure rename contributes to the file limit only.
+A new file at an old path starts a new count.
+The scan follows Git date order, with children before parents. Rename tracking is approximate.
+Git can miss large rewrites. Parallel branches that keep using an old name after a rename can lose edits.
+
+### Read the report
+
+```text
+src/orders/pricing.py (7) + src/orders/shipping.py (5): 4 of 8 commits together
+  src/orders/shipping.py:18 → orders.pricing.quote
+```
+
+Seven commits changed pricing. Five changed shipping. Four changed both, so eight changed either file.
+The rank is the joint count times the share of commits that changed both files.
+Here the rank is 4 × 4/8 = 2. A file with many unrelated edits gets less weight.
+Ties favor more joint changes, then alphabetical paths.
+
+Inspect the reference and the joint edits. A migration or rule registration can explain a high rank.
+Check if one module could own a decision now spread across both.
+The report shows the first `shown` pairs. Use `--full` for all pairs or `--json` for a JSON array.
+Each JSON row has `files`, their respective `edits`, the `joint` count, `sessions` or null, an `example` and the joint `commits` by hash.
+
+### Optional session counts
+
+Use `--co-reads pairs.json` with `--coupling` to restrict the report to pairs that agents inspected together.
+Supply a JSON array with one row per unordered pair.
+
+```json
+[["src/orders/pricing.py", "src/orders/shipping.py", 5]]
+```
+
+Use project-relative paths with forward slashes and a positive integer count.
+Count each session once when it reads both files in the same or adjacent commands.
+Match the branch and time window to the Git scan. Deduplicate sessions copied between hosts.
+Deslopy reads the supplied counts only. It cannot verify their source or time window.
+It rejects duplicate pairs and reports paths outside the scan on standard error.
+
+With counts, the rank is the smaller of sessions and joint commits times the same joint share.
+The review has no lint level. A complete review exits with 0 even if it finds pairs.
+An incomplete scan exits with 1. Invalid input or unavailable history exits with 2.
 
 ## module-cycle
 

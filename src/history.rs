@@ -34,6 +34,9 @@
 //! whose clone is shallow, reads none, and says nothing of it.
 
 mod coupling;
+mod review;
+
+pub(crate) use review::review;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -88,20 +91,26 @@ pub(crate) fn asked(project: &toml::Table) -> Result<Option<bool>, String> {
 /// Starts git on the log of the project at `root`, if `asked`, what
 /// [`asked`] says, wants it read.
 pub(crate) fn start(root: &Path, asked: Option<bool>) -> Result<Log, Error> {
-    let none = Log { asked, written: None };
+    if !available(root, asked)? {
+        return Ok(Log { asked, written: None });
+    }
+    let root = root.to_owned();
+    Ok(Log { asked, written: Some(std::thread::spawn(move || written(&root))) })
+}
+
+fn available(root: &Path, asked: Option<bool>) -> Result<bool, Error> {
     if asked == Some(false) {
-        return Ok(none);
+        return Ok(false);
     }
     match is_shallow(root) {
-        Ok(true) | Err(_) if asked.is_none() => return Ok(none),
+        Ok(true) | Err(_) if asked.is_none() => return Ok(false),
         Err(error) => return Err(error),
         Ok(true) => {
             eprintln!("{TOOL}: the git history is shallow: it counts only the commits it holds");
         }
         Ok(false) => {}
     }
-    let root = root.to_owned();
-    Ok(Log { asked, written: Some(std::thread::spawn(move || written(&root))) })
+    Ok(true)
 }
 
 impl Log {
