@@ -11,10 +11,10 @@ repository = "https://github.com/PSilvestre/deslopy"
 # Reading a Python project the way ty reads it: its files, parsed, with types inferred. These
 # internal crates of ruff and ty change often; upgrade them together, and salsa with them.
 ruff_db = { version = "=0.0.23", features = ["os"] }
-ruff_python_ast = "=0.0.23"
-ruff_python_codegen = "=0.0.23"
-ruff_source_file = "=0.0.23"
-ruff_text_size = "=0.0.23"
+ruff_python_ast = "=0.0.24"
+ruff_python_codegen = "=0.0.24"
+ruff_source_file = "=0.0.24"
+ruff_text_size = "=0.0.24"
 ty_module_resolver = "=0.0.23"
 ty_python_core = "=0.0.23"
 ty_python_semantic = "=0.0.23"
