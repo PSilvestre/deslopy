@@ -143,7 +143,7 @@ struct Reader {
 }
 
 impl Reader {
-    fn read(text: &str, enabled: &dyn Fn(Lint) -> bool) -> Self {
+    fn read(text: &str, enabled: &dyn Fn(Lint) -> bool) -> (Vec<Block>, readme::Features) {
         let starts: Vec<usize> =
             std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1)).collect();
         let line = |offset: usize| {
@@ -172,7 +172,7 @@ impl Reader {
                 _ => {}
             }
         }
-        reader
+        (reader.blocks, reader.features)
     }
 
     fn start(&mut self, tag: &Tag, lines: (u32, u32)) {
@@ -355,7 +355,7 @@ impl Found {
 }
 
 fn report(readme: &Document, enabled: &dyn Fn(Lint) -> bool) -> Vec<Diagnostic> {
-    let Reader { blocks, features, .. } = Reader::read(&readme.text, enabled);
+    let (blocks, features) = Reader::read(&readme.text, enabled);
     let mut found = Vec::new();
     if enabled(Lint::WallOfText) {
         found.extend(blocks.iter().filter_map(block));
