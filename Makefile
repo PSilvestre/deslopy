@@ -1,5 +1,5 @@
 # make install: the tools and the git hooks, once per clone. make verify: every check (CI runs it too).
-TOOLS := cargo-nextest cargo-deny cargo-machete typos-cli deslop-please prek
+TOOLS := cargo-nextest@0.9.152 cargo-deny@0.22.2 cargo-machete@0.10.1 typos-cli@1.52.2 deslop-please@0.3.0 prek
 
 .PHONY: help install tools hooks fmt fmt-check lint complexity deadcode deslop deny typos test prek demo verify
 
@@ -31,7 +31,7 @@ deadcode: ## unused dependencies (rustc's dead_code lint runs in lint)
 	cargo machete
 
 deslop: ## module structure: deep modules, narrow interfaces
-	deslop-please
+	deslop-please --lang rust
 
 deny: ## advisories, licences, sources
 	cargo deny check

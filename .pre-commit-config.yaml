@@ -36,7 +36,7 @@ repos:
         pass_filenames: false
       - id: deslop
         name: deslop-please (module structure)
-        entry: deslop-please
+        entry: deslop-please --lang rust
         language: system
         types: [rust]
         pass_filenames: false

@@ -29,5 +29,5 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest,cargo-deny,cargo-machete,typos,deslop-please
+          tool: cargo-nextest@0.9.152,cargo-deny@0.22.2,cargo-machete@0.10.1,typos@1.52.2,deslop-please@0.3.0
       - run: make verify
