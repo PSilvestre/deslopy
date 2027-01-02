@@ -10,15 +10,15 @@ repository = "https://github.com/PSilvestre/deslopy"
 [dependencies]
 # Reading a Python project the way ty reads it: its files, parsed, with types inferred. These
 # internal crates of ruff and ty change often; upgrade them together, and salsa with them.
-ruff_db = { version = "=0.0.23", features = ["os"] }
-ruff_python_ast = "=0.0.23"
-ruff_python_codegen = "=0.0.23"
-ruff_source_file = "=0.0.23"
-ruff_text_size = "=0.0.23"
-ty_module_resolver = "=0.0.23"
-ty_python_core = "=0.0.23"
-ty_python_semantic = "=0.0.23"
-ty_vendored = { version = "=0.0.23", features = ["deflate"] }
+ruff_db = { version = "=0.0.25", features = ["os"] }
+ruff_python_ast = "=0.0.25"
+ruff_python_codegen = "=0.0.25"
+ruff_source_file = "=0.0.25"
+ruff_text_size = "=0.0.25"
+ty_module_resolver = "=0.0.25"
+ty_python_core = "=0.0.25"
+ty_python_semantic = "=0.0.25"
+ty_vendored = { version = "=0.0.25", features = ["deflate"] }
 # ty 0.0.23 does not build with salsa 0.28.6; Cargo.lock pins its macro crates too.
 salsa = { version = "=0.28.5", default-features = false, features = ["macros"] }
 # Strict records in invariants.toml use the same deserializer as the project settings.
